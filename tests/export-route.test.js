@@ -41,7 +41,11 @@ async function openPopup(sendMessage) {
       createElement: element, createElementNS: element },
     window: element(), matchMedia: element, ResizeObserver: Observer, MutationObserver: Observer,
     requestAnimationFrame() {}, setTimeout() {}, clearTimeout() {}, Blob, URL: { createObjectURL: blob => blob },
-    chrome: { runtime: { sendMessage }, storage: {
+    chrome: { runtime: {
+      sendMessage,
+      getManifest: () => ({ version: "1.0.0" }),
+      getURL: path => `chrome-extension://test/${path}`
+    }, storage: {
       local: { get: async () => ({ subtitleExportFormat: "srt" }), set: async () => {} }, onChanged: { addListener() {} }
     } }
   });

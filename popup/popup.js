@@ -19,6 +19,8 @@ const statusStorageArea = chrome.storage.session ? "session" : "local";
 
 const el = (id) => document.getElementById(id);
 const ui = {
+  aboutOpen: el("about-open"), aboutDialog: el("about-dialog"), aboutDialogClose: el("about-dialog-close"),
+  aboutVersion: el("about-version"), aboutTelegram: el("about-telegram"),
   minimumVideoRate: el("minimum-video-rate"), accentColor: el("accent-color"),
   omitSquare: el("omit-square"), omitRound: el("omit-round"), dismissError: el("dismiss-error"),
   normalizeSubtitles: el("normalize-subtitles"),
@@ -54,6 +56,15 @@ const ui = {
   duckEnabled: el("duck-enabled"), duckLevel: el("duck-level"), duckValue: el("duck-value"),
   showNotifications: el("show-notifications"), lagWarningThreshold: el("lag-warning-threshold")
 };
+
+ui.aboutVersion.textContent = `v${chrome.runtime.getManifest().version}`;
+for (const [id, path] of [
+  ["about-privacy", "PRIVACY.md"],
+  ["about-license-text", "LICENSE"],
+  ["about-license-info", "LICENSES/SUBVO-LICENSING.md"],
+  ["about-license-terms", "LICENSES/SUBVO-ADDITIONAL-TERMS.md"],
+  ["about-third-party-notices", "LICENSES/THIRD_PARTY_NOTICES.md"]
+]) el(id).href = chrome.runtime.getURL(path);
 
 let status = { state: null, modelState: { status: "not_loaded", percent: 0 }, modelStates: {} };
 let settings = { ...DEFAULT_SETTINGS };
@@ -1010,7 +1021,21 @@ function syncNewSettings() {
     ? "Текущий браузер не поддерживает сохранение субтитров" : "";
 }
 ui.dismissError.addEventListener("click", () => { if (notifications.current?.kind === "error") notifications.dismiss(); else errorDismissal.dismiss(); render(); });
-el("telegram").addEventListener("click", () => void chrome.tabs.create({ url: TELEGRAM_URL }));
+ui.aboutOpen.addEventListener("click", () => {
+  closePopupMenu();
+  ui.aboutDialog.showModal();
+});
+function closeAboutDialog() {
+  if (ui.aboutDialog.open) ui.aboutDialog.close();
+}
+ui.aboutDialogClose.addEventListener("click", closeAboutDialog);
+ui.aboutDialog.addEventListener("cancel", (event) => {
+  event.preventDefault();
+  closeAboutDialog();
+});
+const openTelegram = () => void chrome.tabs.create({ url: TELEGRAM_URL });
+el("telegram").addEventListener("click", openTelegram);
+ui.aboutTelegram.addEventListener("click", openTelegram);
 el("reset-settings").addEventListener("click", async () => {
   if (!confirm("Сбросить настройки к значениям по умолчанию?")) return;
   settings = normalizeSettings();

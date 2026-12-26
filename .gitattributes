@@ -1,0 +1,2 @@
+# Preserve the verified Piper build output byte for byte.
+vendor/piper/piper_phonemize.js -text

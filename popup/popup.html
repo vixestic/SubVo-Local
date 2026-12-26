@@ -1,0 +1,146 @@
+<!--
+SPDX-FileCopyrightText: 2026 Vixestic
+SPDX-License-Identifier: GPL-3.0-only
+Additional terms: see LICENSES/SUBVO-ADDITIONAL-TERMS.md in the project root.
+-->
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="dark" /><title>SubVo Local</title><link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <svg class="icon-definitions" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false"><defs>
+    <symbol id="i-home" viewBox="0 0 24 24"><path d="M3.5 11.1 12 3.8l8.5 7.3M6.3 10v10h4v-6.2h3.4V20h4V10"/></symbol>
+    <symbol id="i-stats" viewBox="0 0 24 24"><path d="M5 19v-5m7 5V9m7 10V4.5"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><path d="M12.00 4.00 13.25 4.10 14.49 2.31 17.09 3.39 16.70 5.53 17.66 6.34 18.47 7.30 20.61 6.91 21.69 9.51 19.90 10.75 20.00 12.00 19.90 13.25 21.69 14.49 20.61 17.09 18.47 16.70 17.66 17.66 16.70 18.47 17.09 20.61 14.49 21.69 13.25 19.90 12.00 20.00 10.75 19.90 9.51 21.69 6.91 20.61 7.30 18.47 6.34 17.66 5.53 16.70 3.39 17.09 2.31 14.49 4.10 13.25 4.00 12.00 4.10 10.75 2.31 9.51 3.39 6.91 5.53 7.30 6.34 6.34 7.30 5.53 6.91 3.39 9.51 2.31 10.75 4.10Z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="i-video" viewBox="0 0 24 24"><rect x="3" y="5.5" width="18" height="13" rx="3"/><path d="m10 9 5.5 3-5.5 3Z"/></symbol>
+    <symbol id="i-wave" viewBox="0 0 24 24"><path d="M3.5 11v2m4-5v8m4.5-12v16m4.5-12v8m4-5v2"/></symbol>
+    <symbol id="i-volume" viewBox="0 0 24 24"><path d="M3.5 9.5h4.2l5.1-4v13l-5.1-4H3.5Zm12.4-.8q4 3.3 0 6.6m2.8-9.3q7 6 0 12"/></symbol>
+    <symbol id="i-captions" viewBox="0 0 24 24"><path d="M5 4.2h14q2 0 2 2v10q0 2-2 2h-7l-5.5 3v-3H5q-2 0-2-2v-10q0-2 2-2Z M7 8.5h10m-10 4h7"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M5.5 3.5h8l5 5v12h-13Zm8 0v5h5"/></symbol>
+    <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 15V3.5m-4.5 5L12 4l4.5 4.5M4.5 16v4.5h15V16"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3.5v12m-4.5-4.7 4.5 4.7 4.5-4.7M4.5 16v4.5h15V16"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m6.5 9.5 5.5 5.7 5.5-5.7"/></symbol>
+    <symbol id="i-telegram" viewBox="0 0 24 24"><path d="m20.8 4.5-3.2 15-5.3-4.2-3 2.5-.8-5.7L3.2 10.5Z M8.5 12.1l9-5.2-5.2 8.4"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5.5" y="10.5" width="13" height="10" rx="2"/><path d="M8.5 10.5V7a3.5 3.5 0 0 1 7 0v3.5M12 14.5v2.5"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="m6.5 6.5 11 11m0-11-11 11"/></symbol>
+  </defs></svg>
+  <main class="popup-shell" aria-labelledby="app-title">
+    <header class="masthead">
+      <div class="brand-mark" aria-hidden="true"><span>SV</span></div><h1 id="app-title">SubVo Local</h1>
+      <button class="icon-button telegram" id="telegram" type="button" aria-label="Telegram SubVo" title="Открыть Telegram SubVo"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-telegram"/></svg></button>
+    </header>
+    <nav class="tabs" role="tablist" aria-label="Разделы SubVo Local">
+      <button id="tab-home" class="tab" role="tab" type="button" aria-selected="true" aria-controls="panel-home"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-home"/></svg>Главная</button>
+      <button id="tab-settings" class="tab" role="tab" type="button" aria-selected="false" aria-controls="panel-settings" tabindex="-1"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-settings"/></svg>Настройки</button>
+      <button id="tab-stats" class="tab" role="tab" type="button" aria-selected="false" aria-controls="panel-stats" tabindex="-1"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-stats"/></svg>Статистика</button>
+    </nav>
+    <div id="panel-home" class="panel" role="tabpanel" aria-labelledby="tab-home" tabindex="0">
+      <section class="card video-card" aria-labelledby="video-heading">
+        <svg class="icon video-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-video"/></svg>
+        <div class="video-copy"><h2 id="video-heading">Текущее видео <span id="video-state" class="state-dot" role="img" aria-label="Нет видео"></span></h2><p id="video-value" class="video-title-viewport" title=""><span id="video-title-track" class="video-title-track"><span id="video-title-text" class="video-title-run">Откройте видео YouTube</span><span id="video-title-copy" class="video-title-run" aria-hidden="true" hidden></span></span></p></div>
+        <div class="buffer-summary"><span>Готово фраз</span><strong id="buffer-value">—</strong></div>
+      </section>
+      <section class="card voice-card" aria-labelledby="voice-heading">
+        <div class="card-heading voice-card-heading">
+          <h2 id="voice-heading"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-wave"/></svg>Озвучка</h2>
+          <span id="model-badge" class="model-badge">Проверка модели</span>
+          <button id="toggle-voice" class="voice-toggle" type="button" aria-pressed="false" aria-label="Включить озвучку"><span id="toggle-label">Выключена</span><span class="switch-track" aria-hidden="true"></span></button>
+        </div>
+        <div class="voice-picker menu-anchor" id="voice-menu-anchor">
+          <span class="voice-field-label">Голос:</span>
+          <div class="voice-choice-control">
+            <button id="voice-menu-toggle" class="voice-select-button" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="voice-menu"><svg class="icon leading-chevron" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-chevron"/></svg><span id="voice-selected-language" class="voice-language" hidden></span><strong id="voice-selected-name">Igm3804 · мужской</strong></button>
+            <span id="voice-inline-detail" class="voice-inline-detail" aria-live="polite"></span>
+            <button id="voice-inline-action" class="voice-inline-action" type="button" hidden></button>
+            <span id="voice-inline-size" class="voice-inline-size"></span>
+          </div>
+          <div id="voice-menu" class="popup-menu voice-menu" role="menu" aria-label="Выбор голоса Piper" hidden></div>
+          <button id="voice-preview" class="icon-button voice-preview" type="button" disabled aria-label="Прослушать выбранный голос" title="Сначала загрузите модель выбранного голоса"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-volume"/></svg></button>
+        </div>
+        <div class="sliders">
+          <label class="volume-row" for="speech-volume"><span>Громкость озвучки</span><input id="speech-volume" type="range" min="0" max="100" step="1" value="100" aria-label="Громкость голоса Piper" /><output id="speech-volume-value" for="speech-volume">100%</output></label>
+          <label class="volume-row" for="duck-level"><span>Громкость видео</span><input id="duck-level" type="range" min="0" max="100" step="5" value="15" aria-label="Громкость видео во время озвучки" /><output id="duck-value" for="duck-level">15%</output></label>
+        </div>
+      </section>
+      <section class="card subtitle-card" aria-labelledby="subtitle-heading">
+        <div class="card-heading"><div class="subtitle-heading-group"><h2 id="subtitle-heading"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-captions"/></svg>Субтитры</h2><span id="subtitle-language" class="subtitle-language" hidden></span></div><span id="subtitle-state" class="subtitle-state"><span class="state-dot" aria-hidden="true"></span><span id="subtitle-value">Ожидание</span></span></div>
+        <div class="source-controls">
+          <div class="source-menu-anchor menu-anchor">
+            <button id="source-menu-toggle" class="source-select-button" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="source-menu"><svg class="icon leading-chevron" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-chevron"/></svg><span class="source-current-name"><span id="source-label" class="ellipsis">YouTube · Автоопределение</span><span id="source-extension"></span></span><span id="source-cue-count" class="source-cue-count" hidden></span></button>
+            <div id="source-menu" class="popup-menu source-menu" role="menu" aria-label="Источник субтитров" hidden>
+              <button id="source-youtube" class="menu-choice" type="button" role="menuitemradio" aria-checked="true"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-video"/></svg><span>YouTube · Автоопределение</span></button>
+              <div class="menu-choice-row"><button id="source-file" class="menu-choice" type="button" role="menuitemradio" aria-checked="false" disabled><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-file"/></svg><span id="source-file-label" class="ellipsis">Файл не выбран (SRT, VTT)</span></button><button id="upload-subtitles" class="menu-action" type="button" role="menuitem" title="Загрузить файл субтитров SRT или VTT">Загрузить</button></div>
+            </div>
+          </div>
+          <button id="export-subtitles" class="icon-button export-open" type="button" disabled aria-label="Экспорт субтитров" title="Открыть экспорт субтитров"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-download"/></svg></button>
+          <input id="subtitle-file-input" class="sr-only" type="file" accept=".srt,.vtt" aria-label="Выберите файл SRT или VTT" />
+        </div>
+      </section>
+    </div>
+    <section id="panel-stats" class="panel" role="tabpanel" aria-labelledby="tab-stats" tabindex="0" hidden>
+      <div id="stats-empty" class="card empty-state" hidden><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-video"/></svg><h2>Нет текущего видео</h2><p class="muted">Откройте видео YouTube, чтобы увидеть его показатели.</p></div>
+      <div id="stats-content" class="stats-content" hidden>
+        <section class="card stats-group" aria-labelledby="stats-video-heading">
+          <h2 class="stats-heading" id="stats-video-heading"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-video"/></svg>Текущее видео</h2>
+          <div class="stats-row stats-title-row"><span>Название</span><p id="stats-video-title" class="video-title-viewport" title=""><span id="stats-title-track" class="video-title-track"><span id="stats-title-text" class="video-title-run"></span><span id="stats-title-copy" class="video-title-run" aria-hidden="true" hidden></span></span></p></div>
+          <div class="stats-row"><span>Источник субтитров</span><strong id="stats-source">—</strong></div>
+          <div class="stats-row"><span>Текущая скорость видео</span><strong id="stats-playback-rate">—</strong></div>
+        </section>
+        <section class="card stats-group" aria-labelledby="stats-subtitles-heading">
+          <h2 class="stats-heading" id="stats-subtitles-heading"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-stats"/></svg>Субтитры и озвучка</h2>
+          <div class="stats-row"><span>Скорость текущей реплики</span><strong id="stats-speech-speed" title="1,00× — обычный темп; значение ниже 1,00× означает ускоренную речь.">Нет активной реплики</strong></div>
+          <div class="stats-row"><span>Реплики до обработки</span><strong id="stats-source-cues">—</strong></div>
+          <div class="stats-row"><span>Фразы для озвучки</span><strong id="stats-phrase-count">—</strong></div>
+          <div class="stats-row"><span>Полностью озвучено</span><strong id="stats-completed-count">—</strong></div>
+          <div class="stats-row"><span>Активный голос</span><strong id="stats-voice">—</strong></div>
+          <div class="stats-row stats-status-row"><span>Статус субтитров</span><strong id="stats-subtitle-status">Ожидание данных</strong></div>
+        </section>
+      </div>
+    </section>
+    <section id="panel-settings" class="panel settings-panel" role="tabpanel" aria-labelledby="tab-settings" tabindex="0" hidden>
+      <section class="settings-group card" aria-labelledby="settings-playback-title">
+        <h2 class="settings-heading" id="settings-playback-title"><svg class="setting-icon" aria-hidden="true"><use href="../assets/icons/settings.svg#playback"/></svg>Воспроизведение</h2>
+        <label class="setting-row" for="buffer-size"><svg class="setting-icon" aria-hidden="true"><use href="../assets/icons/settings.svg#queue"/></svg><span class="setting-copy"><strong>Подготовить заранее</strong><small>Сколько фраз держать в очереди</small></span><span class="select-wrap"><select id="buffer-size"><option value="3">3 фразы</option><option value="5" selected>5 фраз</option><option value="8">8 фраз</option><option value="10">10 фраз</option><option value="15">15 фраз</option></select><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-chevron"/></svg></span></label>
+        <label class="setting-row switch-label" for="prepare-while-paused"><svg class="setting-icon" aria-hidden="true"><use href="../assets/icons/settings.svg#playback"/></svg><span class="setting-copy"><strong>Подготавливать реплики на паузе</strong><small>Готовит реплики, даже когда видео на паузе. Полезно на слабых компьютерах</small></span><input id="prepare-while-paused" class="switch-input" type="checkbox"/><span class="switch-track" aria-hidden="true"></span></label>
+        <label class="setting-row switch-label" for="duck-enabled"><svg class="setting-icon" aria-hidden="true"><use href="../assets/icons/settings.svg#duck"/></svg><span class="setting-copy"><strong>Приглушать оригинал</strong><small>Только пока звучит голос Piper</small></span><input id="duck-enabled" class="switch-input" type="checkbox" checked/><span class="switch-track" aria-hidden="true"></span></label>
+        <label class="setting-row" for="minimum-video-rate"><svg class="setting-icon" aria-hidden="true"><use href="../assets/icons/settings.svg#video-rate"/></svg><span class="setting-copy"><strong>Минимальная скорость видео</strong><small>Меньше значение — сильнее замедление</small></span><span class="select-wrap"><select id="minimum-video-rate"><option value="0.4">0,4×</option><option value="0.5">0,5×</option><option value="0.6">0,6×</option><option value="0.7">0,7×</option><option value="0.8">0,8×</option><option value="0.9">0,9×</option></select><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-chevron"/></svg></span></label>
+      </section>
+      <section class="settings-group card" aria-labelledby="settings-text-title">
+        <h2 class="settings-heading" id="settings-text-title"><svg class="setting-icon" aria-hidden="true"><use href="../assets/icons/settings.svg#text"/></svg>Текст для озвучки</h2>
+        <label class="setting-row switch-label" for="omit-square"><svg class="setting-icon" aria-hidden="true"><use href="../assets/icons/settings.svg#square-brackets"/></svg><span class="setting-copy"><strong>Пропускать квадратные скобки</strong><small>Например, [музыка]; влияет только на речь</small></span><input id="omit-square" class="switch-input" type="checkbox" checked/><span class="switch-track" aria-hidden="true"></span></label>
+        <label class="setting-row switch-label" for="omit-round"><svg class="setting-icon" aria-hidden="true"><use href="../assets/icons/settings.svg#round-brackets"/></svg><span class="setting-copy"><strong>Пропускать круглые скобки</strong><small>Вставки в (скобках) не озвучиваются</small></span><input id="omit-round" class="switch-input" type="checkbox" checked/><span class="switch-track" aria-hidden="true"></span></label>
+        <label class="setting-row switch-label" for="normalize-subtitles"><svg class="setting-icon" aria-hidden="true"><use href="../assets/icons/settings.svg#text"/></svg><span class="setting-copy"><strong>Нормализация субтитров</strong><small>Восстанавливает разорванные предложения и перераспределяет время между их частями.</small></span><input id="normalize-subtitles" class="switch-input" type="checkbox"/><span class="switch-track" aria-hidden="true"></span></label>
+        <label id="remember-subtitles-row" class="setting-row switch-label" for="remember-subtitles"><svg class="setting-icon" aria-hidden="true"><use href="../assets/icons/settings.svg#text"/></svg><span class="setting-copy"><strong>Сохранять субтитры при обновлении страницы</strong><small>Восстанавливает загруженный файл и выбранный источник после обновления страницы этого видео. Данные хранятся временно в памяти браузера.</small></span><input id="remember-subtitles" class="switch-input" type="checkbox" checked disabled/><span class="switch-track" aria-hidden="true"></span></label>
+      </section>
+      <section class="settings-group card" aria-labelledby="settings-notifications-title">
+        <h2 class="settings-heading" id="settings-notifications-title"><svg class="setting-icon" aria-hidden="true"><use href="../assets/icons/settings.svg#notifications"/></svg>Уведомления</h2>
+        <label class="setting-row switch-label" for="show-notifications"><svg class="setting-icon" aria-hidden="true"><use href="../assets/icons/settings.svg#visibility"/></svg><span class="setting-copy"><strong>Показывать уведомления</strong><small>Скрывает сообщения, но не останавливает озвучку</small></span><input id="show-notifications" class="switch-input" type="checkbox" checked/><span class="switch-track" aria-hidden="true"></span></label>
+        <label class="setting-row" for="lag-warning-threshold"><svg class="setting-icon" aria-hidden="true"><use href="../assets/icons/settings.svg#warning"/></svg><span class="setting-copy"><strong>Предупреждать об отставании</strong><small>Порог перед показом сообщения</small></span><span class="select-wrap"><select id="lag-warning-threshold" aria-label="Порог предупреждения об отставании"><option value="1">1 секунда</option><option value="2">2 секунды</option><option value="3">3 секунды</option><option value="4">4 секунды</option><option value="5">5 секунд</option></select><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-chevron"/></svg></span></label>
+      </section>
+      <section class="settings-group card" aria-labelledby="settings-appearance-title">
+        <h2 class="settings-heading" id="settings-appearance-title"><svg class="setting-icon" aria-hidden="true"><use href="../assets/icons/settings.svg#appearance"/></svg>Внешний вид</h2>
+        <div class="setting-row accent-setting"><svg class="setting-icon" aria-hidden="true"><use href="../assets/icons/settings.svg#palette"/></svg><span class="setting-copy"><strong>Акцентный цвет <span aria-hidden="true">—</span> <span id="accent-color-name" class="accent-current">Фиолетовый</span></strong><small>Цвет выделений и элементов управления</small></span><fieldset id="accent-color" class="accent-palette" aria-label="Акцентный цвет"></fieldset></div>
+      </section>
+      <div class="settings-reset"><button id="reset-settings" type="button" class="text-action">Сбросить настройки</button></div>
+      <p class="privacy-note"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-lock"/></svg>Текст и речь обрабатываются локально. Фрагменты речи удаляются после воспроизведения.</p>
+    </section>
+    <dialog id="export-dialog" class="export-dialog" aria-labelledby="export-title">
+      <div class="dialog-heading"><h2 id="export-title">Экспорт субтитров</h2><button id="export-dialog-close" class="icon-button dialog-close" type="button" aria-label="Закрыть экспорт" title="Закрыть" autofocus><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-close"/></svg></button></div>
+      <div class="export-source-summary"><svg id="export-source-icon" class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-video"/></svg><span>Источник</span><strong id="export-source-label">YouTube · Автоопределение</strong></div>
+      <label class="dialog-format-row" for="export-format"><span>Формат файла</span><span class="select-wrap"><select id="export-format" aria-label="Формат файла субтитров"><option value="srt" selected>SRT</option><option value="vtt">VTT</option><option value="txt">TXT</option><option value="json">JSON</option></select><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-chevron"/></svg></span></label>
+      <label id="timestamps-label" class="dialog-option timestamps" title="Добавлять временные метки в TXT и JSON."><input id="export-timestamps" type="checkbox" /><span class="dialog-option-copy"><strong>Добавить временные метки</strong><small>Время начала и окончания каждой реплики</small></span></label>
+      <label class="dialog-option"><input id="export-normalize" type="checkbox" /><span class="dialog-option-copy"><strong>Нормализовать субтитры</strong><small>Восстановить предложения и перераспределить время</small></span></label>
+      <label class="dialog-option"><input id="export-original-cues" type="checkbox" /><span class="dialog-option-copy"><strong>Скачать исходные реплики</strong><small>Сохранить HTML-теги, скобки и исходное деление реплик</small></span></label>
+      <p id="export-dialog-error" class="dialog-error" role="alert" hidden></p>
+      <div class="dialog-actions"><button id="export-cancel" class="dialog-cancel" type="button">Отмена</button><button id="export-download" class="primary-button dialog-download" type="button"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-download"/></svg>Скачать субтитры</button></div>
+    </dialog>
+    <div id="status-message" class="status-message" data-kind="processing" role="status" aria-live="polite" aria-atomic="false">
+      <div class="status-line"><span class="status-indicator" aria-hidden="true"></span><span id="status-text" class="status-text">Подключаемся к текущей вкладке…</span><button id="status-details-toggle" class="status-details-toggle" type="button" aria-expanded="false" aria-controls="status-details" hidden>Подробнее</button><button id="dismiss-error" class="dismiss-error" type="button" aria-label="Скрыть ошибку" title="Скрыть ошибку" hidden><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-close"/></svg></button></div>
+      <div id="status-details" class="status-details" hidden></div>
+    </div>
+  </main>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

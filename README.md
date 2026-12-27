@@ -1,89 +1,67 @@
+English | [Українська](README.uk.md)
+
 # SubVo Local
 
-## Лицензия
+SubVo Local is a Manifest V3 browser extension that speaks a YouTube caption track selected by the user or a subtitle file they choose (SRT/VTT) with local Piper voice models.
 
-Собственный код Vixestic распространяется по **GPL-3.0-only** с дополнительными
-условиями раздела 7. См. [LICENSE](LICENSE),
-[сведения об авторстве](LICENSES/SUBVO-LICENSING.md) и
-[дополнительные условия](LICENSES/SUBVO-ADDITIONAL-TERMS.md).
-Сторонние компоненты сохраняют свои лицензии. Подробности и нерешённые вопросы
-указаны в [уведомлениях](LICENSES/THIRD_PARTY_NOTICES.md).
+## What it does
 
-Локальное MV3-расширение для озвучивания выбранной дорожки субтитров YouTube или загруженных файлов SRT/VTT. В реестре доступны русские голоса Piper Igm3804, April420, Nara426 и Kat580, украинские Lada, Mykyta и Tetiana, а также английские Kristin, Joe и Mike.
+- Reads the selected YouTube caption track after the user enables captions and chooses a track in the player. It does not select a track or change YouTube's caption visibility.
+- Imports SRT and WebVTT files chosen by the user.
+- Synthesizes speech locally with the bundled Piper phonemizer and ONNX Runtime, then keeps a bounded audio queue and synchronizes playback with the video.
+- Can lower the video's original audio while Piper speaks and adjust video playback speed when a phrase needs more time.
+- Exports the selected subtitle source as TXT, JSON, SRT, or WebVTT.
+- Shows playback and voice status in the popup, with settings and session statistics.
 
-## Основные возможности
+## Voice models
 
-- Подготавливает 3, 5, 8, 10 или 15 ближайших фраз (по умолчанию 5), синтезирует только их и держит PCM в ограниченной очереди; общий предел PCM в RAM — 24 МиБ. Небольшой RAM-кэш недавно проигранных фраз помогает повторно использовать звук после rewind.
-- Синхронизирует очередь по `video.currentTime`; при seek переиспользует готовые PCM-фразы от новой позиции, удаляет фразы, целиком оставшиеся позади, и заново подготавливает отменённую работу.
-- Автоматически выбирает для каждой фразы скорость синтеза Piper (`length_scale`) от 1,0× до 0,65× по тексту и окну до следующей реплики. Значение ниже 1,0× просит Piper произнести фразу быстрее; готовый PCM после синтеза не ускоряется алгоритмом обработки аудио.
-- После синтеза измеряет реальную длительность PCM. Если речи не хватает времени до следующей реплики, плавно замедляет видео только на необходимом участке, не опускаясь ниже 0,6× и не превышая скорость, выбранную пользователем. Если минимальной скорости видео всё равно недостаточно, фраза звучит целиком без наложения следующей; возможная задержка показывается в popup.
-- Подготовленный PCM и небольшой кэш повторного проигрывания хранятся только в ограниченной RAM-очереди. Ключ кэша учитывает текст, голос и использованный `length_scale`; PCM не записывается на диск. Подготовленные фразы старого голоса доигрывают, пока новый голос загружается и готовит следующие.
-- Убирает распознанные служебные пометки звуков на русском, украинском и нескольких распространённых языках. Неизвестный текст в скобках и слова песни сохраняются; декоративные символы нот удаляются.
-- Для новых установок автоускорение и приглушение оригинала включены; исходный звук приглушается до 15%. Сохранённые настройки обновлением не перезаписываются.
-- Если расширение само приостанавливает видео в ожидании аудио, поверх видеокадра отображаются три пульсирующие точки. При пользовательской паузе индикатор скрыт.
-- Автоматический темп не обрезает текст: если даже Piper на 0,65× и видео на минимальной скорости 0,6× недостаточно, расширение сохраняет фразу полностью, не запускает следующую поверх неё и сообщает о задержке.
-- Если фактическая длительность PCM не помещается в оставшееся окно от текущей позиции видео до начала следующей фразы, плавно снижает `playbackRate` ровно до скорости, рассчитанной по отношению оставшегося времени видео к оставшейся длительности речи. Замедление ограничено снизу 0,6× и сверху скоростью пользователя; при пользовательской скорости ниже 0,6× она не повышается. Между фразами, которым хватает времени, скорость не снижается. Если даже 0,6× недостаточно, фраза звучит полностью и следующая не накладывается поверх неё. Видео ставится на паузу только при отсутствии активной речи и готовой фразы для наступившей позиции; пользовательская пауза не снимается расширением.
-- Плавно приглушает оригинальное видео только во время речи Piper, учитывает ручную смену громкости и возвращает пользовательский уровень.
-- Сглаживает начало и конец фраз Piper коротким аудиопереходом, чтобы уменьшить щелчки.
-- Продолжает работу при закрытом popup, пока открыта вкладка YouTube. Popup только показывает состояние и меняет настройки.
-- Даёт скачать распознанную выбранную дорожку в TXT, JSON, SRT или WebVTT. Файл собирается локально из фраз, уже полученных расширением; повторного запроса к YouTube нет.
-- Поддерживает нормализацию субтитров и временное восстановление загруженного файла вместе с выбранным источником после обновления страницы того же видео. Нормализация и сохранение файла по умолчанию включены; подготовка фраз на паузе по умолчанию выключена. Эти функции управляются настройками.
+Voice files are not bundled in the extension. After consent, a voice can be downloaded from its row in the voice list; turning voiceover on also loads the selected voice when it is not installed yet. Approximate download sizes are:
 
-Cue с несколькими предложениями делится по пунктуации с учётом русских сокращений, инициалов, чисел и многоточия. Если источник содержит тайминги частей, используются они; иначе длительность cue распределяется с учётом слов, длины текста, пунктуации и минимальной длительности короткой фразы. Такие внутренние границы оценочные, не таймкоды отдельных слов. Метки говорящих используются только если они реально присутствуют в данных дорожки.
+| Language | Voices | Approximate size |
+| --- | --- | --- |
+| Russian (RU) | Igm3804, April420, Nara426, Kat580 | 63.5 MB each |
+| Ukrainian (UK) | Lada, Mykyta, Tetiana | 76.7 MB per separately installed voice |
+| English (EN) | Kristin | 63.5 MB |
+| English (EN) | Joe, Mike | 63.2 MB each |
 
-Перемотка внутрь готовой фразы начинает аудио с пропорционального смещения по временному интервалу фразы. Без таймингов слов это приблизительная позиция, а не точное выравнивание по слову.
+Lada, Mykyta, and Tetiana are three speakers in one source Ukrainian TTS Medium ONNX model. The extension stores a separate local copy for each voice, so they can be installed and removed independently. Kat580 is the default for users who have no saved valid voice choice; an existing saved choice is kept.
 
-Режим полного синтеза видео целиком и догенерация пропущенных частей не входят в первую версию.
+Models are downloaded from pinned Hugging Face revisions, then checked against the expected byte size and SHA-256 before they are marked installed. They are stored in the extension's OPFS storage. To remove a model, use its action in the voice list. The currently selected voice cannot be removed until another voice is selected.
 
-## Установка для разработки
+## Subtitles, consent, and network use
 
-Требуется Node.js 20+ и настольный Chromium-браузер с поддержкой MV3: Chrome 111+, Microsoft Edge 111+ или совместимая актуальная Opera GX. Content script подключается к `youtube.com` и `www.youtube.com`.
+Before subtitle text is read or processed, the extension asks for explicit consent. Declining or closing the dialog keeps subtitle processing, export, synthesis, and starting a model download blocked. Accepting consent does not turn on voiceover or start a model download by itself; those actions still require the usual user action.
 
-```sh
-npm ci
-npm test
-npm run build
-npm run package
-```
+Subtitle parsing, speech synthesis, and playback run locally in the extension. Subtitle text is not sent to a SubVo server, the developer, or a cloud text-to-speech service. When the user downloads a voice, the extension requests that model file from Hugging Face; the request does not include subtitle text. The usual technical information associated with an HTTPS request is still visible to the file host.
 
-В браузере откройте страницу расширений (`chrome://extensions`, `edge://extensions` или `opera://extensions`), включите режим разработчика и выберите **Загрузить распакованное** → `dist/extension`. Если в браузере нет `chrome.offscreen`, coordinator открывает `offscreen.html` в неактивной вкладке расширения и проверяет его ответ перед запуском; эту вкладку нужно оставить открытой во время озвучки. `npm run package` создаёт ZIP-пакет в `dist/` для ручной проверки или загрузки в Chrome Web Store.
+If **Restore subtitles after reload** is enabled, the text of an imported file, its filename, the video ID, and the selected source can be kept temporarily in `chrome.storage.session` for the current browser session. Consent can be withdrawn in Settings; unfinished model downloads are canceled and their temporary files are removed. See the [privacy policy](PRIVACY.en.md) for details.
 
-## Использование
+## Build and load the extension
 
-1. Откройте видео на `youtube.com/watch`.
-2. Самостоятельно включите субтитры YouTube и выберите нужную дорожку в плеере. Расширение не меняет выбор дорожки и видимость субтитров.
-3. В popup выберите голос Piper. Доступны русские Igm3804 (мужской), April420 (женский), Nara426 (мужской) и Kat580; украинские Lada, Mykyta и Tetiana; английские Kristin, Joe и Mike. Голос по умолчанию — Kat580. Каждая модель устанавливается отдельно по запросу пользователя. Русские и английские модели занимают около 63–63,6 МБ, украинская — около 76,7 МБ на отдельную локальную установку. После загрузки модель хранится в OPFS расширения и повторно используется при следующих запусках.
-4. В разделе «Воспроизведение» выберите голос и размер буфера: 3, 5, 8, 10 или 15 фраз (по умолчанию 5). Если модель выбранного голоса ещё не загружена, нажмите «Загрузить модель».
-5. Автоматический темп Piper выбирается отдельно для каждой фразы в диапазоне `length_scale` 0,65–1,0. Ползунков скорости речи и высоты тона нет: после синтеза расширение использует фактическую длину PCM и, если нужно, замедляет видео для полной фразы.
-6. Включите озвучку. Можно закрыть popup: синтез и воспроизведение выполняются в постоянном контексте расширения и вкладке YouTube; в Chromium-браузере без Offscreen API используется проверенная ответом фоновая вкладка `offscreen.html`.
-7. Пауза в плеере YouTube приостанавливает текущий фрагмент речи вместе с видео; продолжение воспроизводит тот же фрагмент с сохранённой позиции. Быстрые повторные нажатия не запускают дубликат аудио.
-8. При перезагрузке страницы позиция/прогресс сессии сбрасывается. При закрытии вкладки озвучка прекращается.
-9. В блоке «Скачивание субтитров» выберите TXT, JSON, SRT или WebVTT и нажмите «Скачать». Экспортируется выбранный источник; доступны исходные реплики и подготовленные фразы, а SRT и WebVTT содержат временные метки.
+The repository currently documents installation from source; it does not provide a published store installation link. The manifest declares Chrome 111 as its minimum version. This declaration is not a claim that the extension has been tested in every Chromium-based browser.
 
-Модель сохраняется в OPFS хранилище origin расширения; при запуске её размер и SHA-256 проверяются, поэтому корректную локальную копию повторно скачивать не нужно. Зелёного слоя на шкале YouTube нет. Синтезированная речь не сохраняется в файл: очередь и ограниченный кэш PCM работают только в RAM и вместе соблюдают предел 24 МиБ; кэш ограничен также сроком жизни и числом фраз.
+1. Install Node.js and npm, then clone this repository.
+2. From the repository folder, run:
 
-## Структура
+   ```sh
+   npm ci
+   npm test
+   npm run build
+   ```
 
-```text
-manifest.json                 MV3, только нужные permissions
-popup/                        русская панель управления
-src/background/                offscreen coordinator, краткое состояние сессии
-src/content/                   YouTube bridge (MAIN) и controller (ISOLATED)
-src/parser/                    parser JSON3, VTT, SRT, timedtext XML и segmenter
-src/offscreen/                 ограниченный PCM player, model download, workers
-src/audio/                     очередь/кэш PCM, приглушение и восстановление громкости
-src/shared/                    протокол и лимиты
-assets/model/                  конфигурации русских, украинской и английских моделей Piper
-tests/                         автоматические проверки parser/audio/settings/Piper phonemizer
-scripts/build.mjs              локальная сборка и pin runtime-файлов
-```
+3. In Chrome, open `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked**, and select `dist/extension`.
+4. Open a YouTube video, enable captions, and select a track. In the extension popup, accept the data-processing consent, choose and download a voice if needed, then turn on voiceover.
 
-## Локальная обработка и сеть
+`npm run package` creates a ZIP under `dist/` for a manual package check. It does not publish the extension. No browser-store approval or speech-quality claim is made here.
 
-Текст выбранной дорожки YouTube считывается из ответов timedtext через ограниченный bridge между MAIN и isolated content script; ответа YouTube расширение не меняет. Файлы SRT/VTT разбираются локально. Текст передаётся только в локальный фонемизатор и ONNX Runtime внутри расширения. Удалённые TTS, сервер проекта, аккаунт, аналитика и телеметрия не используются.
+## Report a problem
 
-Выбранная пользователем модель скачивается с закреплённой ревизии Hugging Face, проверяется по размеру и SHA-256 и хранится в OPFS расширения. Три украинских голоса используют одну исходную многоголосую модель с разными speaker ID, но устанавливаются и удаляются независимо. JS/WASM runtime входит в пакет и во время работы не загружается из сети. Данные загруженного файла могут временно храниться в `chrome.storage.session`, если включена соответствующая настройка. Подробности — в [MODEL_PROVENANCE.md](MODEL_PROVENANCE.md), [PRIVACY.md](PRIVACY.md), [уведомлениях сторонних компонентов](LICENSES/THIRD_PARTY_NOTICES.md) и документах лицензии SubVo ([LICENSE](LICENSE), [сведения о лицензировании](LICENSES/SUBVO-LICENSING.md), [условия §7](LICENSES/SUBVO-ADDITIONAL-TERMS.md)).
+Open an [issue on GitHub](https://github.com/vixestic/SubVo-Local/issues). Include the browser and extension version, steps to reproduce, and relevant console errors. Do not attach subtitle files or other private content unless you have checked and removed information you do not want to share.
 
-## Проверки
+## Licensing and source
 
-`npm test` покрывает парсинг, сегментацию, очередь и кэш PCM, лимиты памяти, оценку длительности фразы, выбор Piper `length_scale` и расчёт скорости видео по фактическому PCM и следующей фразе. Нужно отдельно прослушать реальные фразы в unpacked-расширении Chrome, Edge и Opera GX: автоматические тесты не подтверждают качество звучания или работу аудиоустройства. См. `QA_CHECKLIST.md`.
+The SubVo-owned code is licensed under **GPL-3.0-only** with additional terms under section 7. See the [license](LICENSE), [SubVo licensing and authorship](LICENSES/SUBVO-LICENSING.md), and [additional terms](LICENSES/SUBVO-ADDITIONAL-TERMS.md).
+
+Third-party components keep their own licenses; they are not relicensed as SubVo code. Their notices and the remaining licensing questions are documented in [Third-party notices](LICENSES/THIRD_PARTY_NOTICES.md), [voice license audit](LICENSES/VOICE-LICENSE-AUDIT.md), and [model provenance](MODEL_PROVENANCE.md). The Piper/eSpeak corresponding source archive is [third_party/piper/source.zip](third_party/piper/source.zip). Model files are downloaded separately and have model-specific license information in the provenance and voice-audit documents.
+
+See also the [English privacy policy](PRIVACY.en.md) and [Ukrainian privacy policy](PRIVACY.uk.md).

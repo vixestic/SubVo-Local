@@ -306,71 +306,122 @@ test("PCM queue supports the largest setting while retaining the 24 MiB RAM cap"
   assert.equal(queue.count, 8);
 });
 
-function wait(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+function withFakeClock(run) {
+  const originalNow = Date.now;
+  const originalSetTimeout = globalThis.setTimeout;
+  const originalClearTimeout = globalThis.clearTimeout;
+  let now = 0;
+  let nextId = 0;
+  const timers = new Map();
+
+  Date.now = () => now;
+  globalThis.setTimeout = (callback, delay = 0) => {
+    const id = ++nextId;
+    timers.set(id, { at: now + Math.max(0, Number(delay) || 0), callback });
+    return id;
+  };
+  globalThis.clearTimeout = (id) => timers.delete(id);
+
+  const advance = (milliseconds) => {
+    const target = now + milliseconds;
+    let callbacks = 0;
+    while (true) {
+      let selectedId = null;
+      let selectedTimer = null;
+      for (const [id, timer] of timers) {
+        if (timer.at > target) continue;
+        if (!selectedTimer || timer.at < selectedTimer.at || (timer.at === selectedTimer.at && id < selectedId)) {
+          selectedId = id;
+          selectedTimer = timer;
+        }
+      }
+      if (!selectedTimer) break;
+      if (++callbacks > 10000) throw new Error("fake clock did not settle");
+      timers.delete(selectedId);
+      now = selectedTimer.at;
+      selectedTimer.callback();
+    }
+    now = target;
+  };
+
+  try {
+    run(advance);
+  } finally {
+    Date.now = originalNow;
+    globalThis.setTimeout = originalSetTimeout;
+    globalThis.clearTimeout = originalClearTimeout;
+  }
 }
 
-test("ducking fades down and preserves a manual volume change during speech", async () => {
-  const player = { volume: 0.8 };
-  const duck = new DuckingController({ transitionMs: 50, frameMs: 5 });
-  duck.configure({ enabled: true, level: 0.25 });
-  duck.start(player);
-  assert.equal(player.volume, 0.8, "the ramp does not jump to the target immediately");
-  await wait(25);
-  assert.ok(player.volume < 0.8 && player.volume > 0.2);
-  await wait(55);
-  assert.ok(Math.abs(player.volume - 0.2) < 1e-10);
+test("ducking fades down and preserves a manual volume change during speech", () => {
+  withFakeClock((advance) => {
+    const player = { volume: 0.8 };
+    const duck = new DuckingController({ transitionMs: 50, frameMs: 5 });
+    duck.configure({ enabled: true, level: 0.25 });
+    duck.start(player);
+    assert.equal(player.volume, 0.8, "the ramp does not jump to the target immediately");
+    advance(25);
+    assert.ok(player.volume < 0.8 && player.volume > 0.2);
+    advance(55);
+    assert.ok(Math.abs(player.volume - 0.2) < 1e-10);
 
-  player.volume = 0.6;
-  duck.onVolumeChange(player);
-  await wait(60);
-  assert.ok(Math.abs(player.volume - 0.15) < 1e-10);
-  duck.restore({ durationMs: 40 });
-  await wait(50);
-  assert.ok(Math.abs(player.volume - 0.6) < 0.01);
+    player.volume = 0.6;
+    duck.onVolumeChange(player);
+    advance(60);
+    assert.ok(Math.abs(player.volume - 0.15) < 1e-10);
+    duck.restore({ durationMs: 40 });
+    advance(50);
+    assert.ok(Math.abs(player.volume - 0.6) < 0.01);
+  });
 });
 
-test("ducking holds between nearby phrases and fades back after the final phrase", async () => {
-  const player = { volume: 0.55 };
-  const duck = new DuckingController({ transitionMs: 40, frameMs: 5 });
-  duck.configure({ enabled: true, level: 0.2 });
-  duck.start(player);
-  await wait(50);
-  assert.ok(Math.abs(player.volume - 0.11) < 1e-10);
-  duck.restore({ delayMs: 60, durationMs: 40 });
-  await wait(30);
-  assert.ok(Math.abs(player.volume - 0.11) < 1e-10, "the short gap avoids a volume jump");
-  duck.start(player);
-  await wait(70);
-  assert.ok(Math.abs(player.volume - 0.11) < 1e-10, "the next phrase cancels the delayed release");
-  duck.restore({ durationMs: 30 });
-  await wait(45);
-  assert.equal(player.volume, 0.55);
+test("ducking holds between nearby phrases and fades back after the final phrase", () => {
+  withFakeClock((advance) => {
+    const player = { volume: 0.55 };
+    const duck = new DuckingController({ transitionMs: 40, frameMs: 5 });
+    duck.configure({ enabled: true, level: 0.2 });
+    duck.start(player);
+    advance(50);
+    assert.ok(Math.abs(player.volume - 0.11) < 1e-10);
+    duck.restore({ delayMs: 60, durationMs: 40 });
+    advance(30);
+    assert.ok(Math.abs(player.volume - 0.11) < 1e-10, "the short gap avoids a volume jump");
+    duck.start(player);
+    advance(70);
+    assert.ok(Math.abs(player.volume - 0.11) < 1e-10, "the next phrase cancels the delayed release");
+    duck.restore({ durationMs: 30 });
+    advance(45);
+    assert.equal(player.volume, 0.55);
+  });
 });
 
-test("an immediate ducking restore cancels a pending inter-phrase delay", async () => {
-  const player = { volume: 0.6 };
-  const duck = new DuckingController({ transitionMs: 35, frameMs: 4 });
-  duck.configure({ enabled: true, level: 0.25 });
-  duck.start(player);
-  await wait(45);
-  duck.restore({ delayMs: 200, durationMs: 30 });
-  await wait(20);
-  duck.restore({ durationMs: 30 });
-  await wait(45);
-  assert.equal(player.volume, 0.6, "pause/disable restores without waiting for an old phrase gap");
+test("an immediate ducking restore cancels a pending inter-phrase delay", () => {
+  withFakeClock((advance) => {
+    const player = { volume: 0.6 };
+    const duck = new DuckingController({ transitionMs: 35, frameMs: 4 });
+    duck.configure({ enabled: true, level: 0.25 });
+    duck.start(player);
+    advance(45);
+    duck.restore({ delayMs: 200, durationMs: 30 });
+    advance(20);
+    duck.restore({ durationMs: 30 });
+    advance(45);
+    assert.equal(player.volume, 0.6, "pause/disable restores without waiting for an old phrase gap");
+  });
 });
 
-test("ducking notices a manual volume change before the volumechange event arrives", async () => {
-  const player = { volume: 0.8 };
-  const duck = new DuckingController({ transitionMs: 60, frameMs: 4 });
-  duck.configure({ enabled: true, level: 0.25 });
-  duck.start(player);
-  await wait(20);
-  player.volume = 0.6;
-  await wait(80);
-  assert.ok(Math.abs(player.volume - 0.15) < 0.02, "the fade uses the new manual baseline");
-  duck.restore({ durationMs: 25 });
-  await wait(40);
-  assert.equal(player.volume, 0.6);
+test("ducking notices a manual volume change before the volumechange event arrives", () => {
+  withFakeClock((advance) => {
+    const player = { volume: 0.8 };
+    const duck = new DuckingController({ transitionMs: 60, frameMs: 4 });
+    duck.configure({ enabled: true, level: 0.25 });
+    duck.start(player);
+    advance(20);
+    player.volume = 0.6;
+    advance(80);
+    assert.ok(Math.abs(player.volume - 0.15) < 0.02, "the fade uses the new manual baseline");
+    duck.restore({ durationMs: 25 });
+    advance(40);
+    assert.equal(player.volume, 0.6);
+  });
 });

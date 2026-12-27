@@ -16,7 +16,7 @@ When downloading a selected model, the extension requests a pinned Hugging Face 
 
 ## Storage
 
-- Model files are stored in the extension origin's OPFS until extension or browser data is deleted.A downloaded model can also be removed manually from the voice list; to remove the currently selected model, select another voice first.
+- Model files are stored in the extension origin's OPFS until extension or browser data is deleted. A downloaded model can also be removed manually from the voice list; to remove the currently selected model, select another voice first.
 - The selected voice, buffer, ducking and other settings are kept in extension local storage.
 - If Restore subtitles after reload is enabled, `chrome.storage.session` temporarily stores the uploaded file's source text, filename, videoId and selected source for that tab. It also stores a brief intention to resume voiceover for the same video. These data do not survive the end of the browser session; the record is removed when the video changes, the tab closes or the setting is disabled.
 - Prepared phrases and PCM for the queue/cache are kept only in RAM. They are cleared on seeking, video or track changes, or when voiceover is turned off; they are not retained after the tab closes.

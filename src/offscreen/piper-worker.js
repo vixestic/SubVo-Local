@@ -3,7 +3,9 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Additional terms: see LICENSES/SUBVO-ADDITIONAL-TERMS.md in the project root.
  */
+import { message as uiMessage, messageKey } from "../shared/ui-message.js";
 import { textToPiperIds } from "../shared/piper-text.js";
+import { remapPiperVowelClusters } from "../shared/piper-phoneme-ids.js";
 import { normalizePiperLengthScale, VOICE_MODELS } from "../shared/protocol.js";
 
 importScripts(
@@ -38,29 +40,29 @@ function validateModelDescriptor(value) {
     value.sizeBytes !== expected.sizeBytes ||
     value.sha256 !== expected.sha256
   ) {
-    throw new Error("Выбранная модель Piper не поддерживается.");
+    throw new Error(uiMessage("m297"));
   }
   return expected;
 }
 
 async function readModel() {
-  if (!selectedModel) throw new Error("Не выбрана модель Piper.");
+  if (!selectedModel) throw new Error(uiMessage("m298"));
   const root = await navigator.storage.getDirectory();
   const directory = await root.getDirectoryHandle("piper", { create: true });
   const handle = await directory.getFileHandle(selectedModel.fileName);
   const file = await handle.getFile();
-  if (file.size !== selectedModel.sizeBytes) throw new Error("Размер модели не совпадает с проверенным.");
+  if (file.size !== selectedModel.sizeBytes) throw new Error(uiMessage("m299"));
   const bytes = await file.arrayBuffer();
   const digest = await crypto.subtle.digest("SHA-256", bytes);
   if (hex(digest) !== selectedModel.sha256) {
-    throw new Error("Контрольная сумма модели не совпала. Загрузите модель ещё раз.");
+    throw new Error(uiMessage("m300"));
   }
   const configUrl = new URL("../assets/model/" + selectedModel.configFile, self.location.href);
   const response = await fetch(configUrl);
-  if (!response.ok) throw new Error("Не удалось прочитать конфигурацию Piper.");
+  if (!response.ok) throw new Error(uiMessage("m301"));
   const configBytes = await response.arrayBuffer();
   if (selectedModel.configSha256 && hex(await crypto.subtle.digest("SHA-256", configBytes)) !== selectedModel.configSha256) {
-    throw new Error("Контрольная сумма конфигурации Piper не совпала.");
+    throw new Error(uiMessage("m302"));
   }
   const config = JSON.parse(new TextDecoder().decode(configBytes));
   if (
@@ -70,7 +72,7 @@ async function readModel() {
     (selectedModel.speakerName && config.speaker_id_map?.[selectedModel.speakerName] !== selectedModel.speakerId) ||
     !config?.phoneme_id_map
   ) {
-    throw new Error("Конфигурация выбранной модели Piper некорректна.");
+    throw new Error(uiMessage("m303"));
   }
   return { bytes, config };
 }
@@ -81,7 +83,7 @@ async function loadEngine() {
   enginePromise = (async () => {
     const ort = self.ort;
     if (!ort?.InferenceSession || !ort?.env?.wasm) {
-      throw new Error("ONNX Runtime Web не загрузился из пакета расширения.");
+      throw new Error(uiMessage("m304"));
     }
     ort.env.wasm.numThreads = 1;
     ort.env.wasm.wasmPaths = new URL("../vendor/ort/", self.location.href).href;
@@ -102,7 +104,7 @@ async function loadEngine() {
   }
 }
 
-async function phonemize(text, voice) {
+async function phonemize(text, voice, config) {
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL("./phonemizer-worker.js", self.location.href), {
       name: "SubVo Piper phonemizer"
@@ -115,14 +117,25 @@ async function phonemize(text, voice) {
     worker.onmessage = (event) => {
       finish();
       if (event.data?.type === "PHONEMES" && Array.isArray(event.data.ids)) {
-        resolve(event.data.ids);
+        try {
+          resolve(config.vowel_clusters?.length
+            ? remapPiperVowelClusters({
+              ids: event.data.ids,
+              phonemes: event.data.phonemes,
+              phonemeIdMap: config.phoneme_id_map,
+              vowelClusters: config.vowel_clusters
+            })
+            : event.data.ids);
+        } catch (error) {
+          reject(error);
+        }
       } else {
-        reject(new Error(String(event.data?.message ?? "Фонемизатор не вернул результат.")));
+        reject(new Error(String(event.data?.message ?? uiMessage("m305"))));
       }
     };
     worker.onerror = (event) => {
       finish();
-      reject(new Error(event.message || "Сбой фонемизатора."));
+      reject(new Error(event.message || uiMessage("m306")));
     };
     worker.postMessage({ text, voice });
   });
@@ -157,18 +170,18 @@ async function synthesize(message) {
     if (disposed || generation !== currentGeneration) return;
     const ids = config.phoneme_type === "text"
       ? textToPiperIds(cue.text, config.phoneme_id_map)
-      : await phonemize(cue.text, config.espeak.voice);
+      : await phonemize(cue.text, selectedModel.espeakVoice ?? config.espeak.voice, config);
     if (disposed || generation !== currentGeneration) return;
     const speakerId = Number(selectedModel.speakerId ?? Object.values(config.speaker_id_map ?? {})[0] ?? 0);
     const lengthScale = normalizePiperLengthScale(cue.lengthScale, config.inference.length_scale);
     const synthesizedAudio = await runAtLengthScale(ort, session, config, ids, speakerId, lengthScale);
     if (disposed || generation !== currentGeneration) return;
     if (!(synthesizedAudio instanceof Float32Array) || synthesizedAudio.length === 0) {
-      throw new Error("Piper не вернул аудиосигнал.");
+      throw new Error(uiMessage("m307"));
     }
     if (synthesizedAudio.byteLength > MAX_AUDIO_BYTES) {
       synthesizedAudio.fill(0);
-      throw new Error("Фраза слишком длинная для ограниченного аудиобуфера.");
+      throw new Error(uiMessage("m308"));
     }
     if (disposed || generation !== currentGeneration) {
       synthesizedAudio.fill(0);
@@ -202,7 +215,7 @@ async function synthesize(message) {
         generation,
         voiceId: selectedModel?.id,
         cueId: cue?.id ?? "",
-        message: error instanceof Error ? error.message : "Ошибка синтеза Piper."
+        message: error instanceof Error ? error.message : uiMessage("m291")
       });
     }
   }
@@ -218,7 +231,7 @@ self.addEventListener("message", (event) => {
     } catch (error) {
       send("ERROR", {
         generation: currentGeneration,
-        message: error instanceof Error ? error.message : "Не удалось выбрать модель Piper."
+        message: error instanceof Error ? error.message : uiMessage("m310")
       });
       return;
     }
@@ -227,7 +240,7 @@ self.addEventListener("message", (event) => {
       .catch((error) =>
         send("ERROR", {
           generation: currentGeneration,
-          message: error instanceof Error ? error.message : "Не удалось запустить Piper."
+          message: error instanceof Error ? error.message : uiMessage("m311")
         })
       );
     return;

@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
 const [html, css, script] = await Promise.all([
-  readFile(new URL("../popup/popup.html", import.meta.url), "utf8"),
+  readFile(new URL("../popup/popup.html", import.meta.url), "utf8").then(html => html.replace(/<span data-i18n="[^"]+">([^<]*)<\/span>/g, "$1").replace(/ data-i18n(?:-[a-z-]+)?="[^"]+"/g, "")),
   readFile(new URL("../popup/popup.css", import.meta.url), "utf8"),
   readFile(new URL("../popup/popup.js", import.meta.url), "utf8")
 ]);
@@ -16,6 +16,7 @@ const [html, css, script] = await Promise.all([
 test("notification block starts visible, stays compact, and can reveal full details", () => {
   assert.match(html, /id="status-message"[^>]*role="status"[^>]*aria-live="polite"/);
   assert.match(html, /id="status-text"/);
+  assert.match(html, /id="status-action"[^>]*hidden>перезагрузка/);
   assert.match(html, /id="status-details-toggle"[^>]*hidden/);
   assert.match(html, /id="status-details"[^>]*hidden/);
   assert.match(css, /\.status-message\s*\{[^}]*max-height:\s*128px[^}]*transition:[^}]*max-height[^}]*opacity[^}]*transform/s);
@@ -23,6 +24,8 @@ test("notification block starts visible, stays compact, and can reveal full deta
   assert.match(css, /@media\s*\(prefers-reduced-motion:\s*reduce\)[^{]*\{[^}]*\.status-message\s*\{\s*transition:\s*none/s);
   assert.match(script, /ui\.statusDetailsToggle\.hidden = !message\.details/);
   assert.match(script, /ui\.status\.inert = !isVisible/);
+  assert.match(script, /ui\.statusAction\.addEventListener\("click"[\s\S]*send\("RELOAD_YOUTUBE_PAGE"\)/);
+  assert.match(css, /\.status-inline-action:not\(:disabled\):hover/);
 });
 
 test("notification visibility and warning threshold controls are wired to saved settings", () => {

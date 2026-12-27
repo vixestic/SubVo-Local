@@ -1,3 +1,4 @@
+import { displayMessage } from "../src/shared/i18n.js";
 /*!
  * SPDX-FileCopyrightText: 2026 Vixestic
  * SPDX-License-Identifier: GPL-3.0-only
@@ -172,7 +173,7 @@ test("model deletion is refused while the worker session or preview is using the
   });
   const result = await runtime.deleteModel(id);
   assert.equal(result.ok, false);
-  assert.match(result.error, /используется озвучкой/);
+  assert.match(displayMessage(result.error), /используется озвучкой/);
   assert.equal(runtime.deletingModels.has(id), false);
 });
 
@@ -329,6 +330,7 @@ test("worker cancellation clears synthesis state and its error", () => {
 const contentSource = (await readFile(new URL("../src/content/youtube-content.js", import.meta.url), "utf8")).replace("const controller = new YouTubeController();", "export { YouTubeController };");
 const contentBundle = await build({ stdin: { contents: contentSource, resolveDir: resolve("src/content") }, bundle: true, write: false, format: "esm", platform: "node" });
 const { YouTubeController } = await import("data:text/javascript;base64," + Buffer.from(contentBundle.outputFiles[0].text).toString("base64"));
+YouTubeController.prototype.dataConsent = true;
 
 test("current-replica speed statistic uses the active PCM scale and clears when speech ends", async () => {
   const controller = Object.create(YouTubeController.prototype);
@@ -630,6 +632,7 @@ test("interrupted and out-of-space Ukrainian downloads remove temporary files", 
     try {
       const runtime = Object.create(OffscreenRuntime.prototype);
       runtime.setModelState = () => {};
+      runtime.readDataConsent = async () => ({ version: 1, acceptedAt: 1 });
       await assert.rejects(runtime.downloadModelFile(id));
       assert.ok(removed.includes(VOICE_MODELS[id].fileName + ".part"));
       if (failure === "abort") assert.equal(aborted, true);
@@ -638,6 +641,288 @@ test("interrupted and out-of-space Ukrainian downloads remove temporary files", 
       if (originalNavigator) Object.defineProperty(globalThis, "navigator", originalNavigator);
       else delete globalThis.navigator;
     }
+  }
+});
+
+test("model downloads require current data consent before checking or fetching", async () => {
+  const previousChrome = globalThis.chrome;
+  const previousFetch = globalThis.fetch;
+  globalThis.chrome = { runtime: { sendMessage: async message => {
+    assert.deepEqual(message, { scope: "SubVoLocal", target: "background", type: "DATA_CONSENT_CHECK" });
+    return { ok: true, consentToken: null };
+  } } };
+  let fetchCalls = 0;
+  globalThis.fetch = async () => { fetchCalls += 1; throw new Error("network must stay untouched"); };
+  const runtime = Object.create(OffscreenRuntime.prototype);
+  Object.assign(runtime, {
+    deletingModels: new Set(), downloadPromises: new Map(), downloadControllers: new Map(),
+    modelStates: new Map(), publish() {},
+    async checkStoredModel() { assert.fail("model storage must not be inspected before consent"); }
+  });
+  try {
+    const result = await runtime.downloadModel("en_US-joe-medium");
+    assert.equal(result.consentRequired, true);
+    assert.equal(fetchCalls, 0);
+    assert.equal(runtime.downloadPromises.size, 0);
+    assert.equal(runtime.downloadControllers.size, 0);
+  } finally {
+    globalThis.fetch = previousFetch;
+    if (previousChrome === undefined) delete globalThis.chrome;
+    else globalThis.chrome = previousChrome;
+  }
+});
+
+test("offscreen consent uses only runtime and a failed or malformed check blocks downloads", async () => {
+  const previousChrome = globalThis.chrome;
+  const previousFetch = globalThis.fetch;
+  assert.doesNotMatch(source, /chrome\s*(?:\.\s*storage|\[\s*["']storage["']\s*\])/);
+  let fetchCalls = 0;
+  globalThis.fetch = async () => { fetchCalls += 1; assert.fail("failed consent checks must not reach the network"); };
+  const runtime = Object.create(OffscreenRuntime.prototype);
+  Object.assign(runtime, {
+    deletingModels: new Set(), downloadPromises: new Map(), downloadControllers: new Map(),
+    modelStates: new Map(), publish() {}, checkStoredModel() { assert.fail("consent check failed"); }
+  });
+  try {
+    for (const response of [undefined, { ok: false, error: "storage failed" }, { ok: true },
+      { ok: true, consentToken: { version: 0, acceptedAt: 1 } }, new Error("worker unavailable")]) {
+      globalThis.chrome = { runtime: { sendMessage: async () => {
+        if (response instanceof Error) throw response;
+        return response;
+      } } };
+      await assert.rejects(runtime.downloadModel("en_US-joe-medium"), error => /Не удалось проверить согласие/.test(displayMessage(error.message)));
+      assert.equal(runtime.getModelStateSync("en_US-joe-medium").status, "error");
+      assert.equal(runtime.downloadPromises.size, 0);
+      assert.equal(runtime.downloadControllers.size, 0);
+    }
+    assert.equal(fetchCalls, 0);
+  } finally {
+    globalThis.fetch = previousFetch;
+    if (previousChrome === undefined) delete globalThis.chrome;
+    else globalThis.chrome = previousChrome;
+  }
+});
+
+test("revoking consent cancels parallel model downloads, cleans only partial files and permits a fresh consent retry", async () => {
+  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  const originalFetch = globalThis.fetch;
+  const firstConsent = { version: 1, acceptedAt: 11 };
+  const nextConsent = { version: 1, acceptedAt: 12 };
+  let consent = firstConsent;
+  const started = [];
+  const removed = [];
+  const writerAborts = [];
+  let readersWaiting = 0;
+  const directory = {
+    removeEntry: async name => { removed.push(name); },
+    getFileHandle: async name => ({
+      createWritable: async () => ({ write: async () => {}, close: async () => {}, abort: async () => { writerAborts.push(name); } })
+    })
+  };
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: {
+    storage: { persisted: async () => true, getDirectory: async () => ({ getDirectoryHandle: async () => directory }) }
+  } });
+  globalThis.fetch = async (_url, options) => {
+    started.push(options.signal);
+    return {
+      ok: true, headers: { get: () => null },
+      body: { getReader: () => ({
+        read: () => new Promise((_resolve, reject) => {
+          readersWaiting += 1;
+          options.signal.addEventListener("abort", () => reject(Object.assign(new Error("aborted"), { name: "AbortError" })), { once: true });
+        }),
+        cancel: async () => {}
+      }) }
+    };
+  };
+  const runtime = Object.create(OffscreenRuntime.prototype);
+  Object.assign(runtime, {
+    deletingModels: new Set(), downloadPromises: new Map(), downloadControllers: new Map(),
+    modelStates: new Map(), publish() {}, readDataConsent: async () => consent,
+    checkStoredModel: async id => runtime.setModelState(id, { status: "not_loaded", loaded: 0, total: VOICE_MODELS[id].sizeBytes, percent: 0 })
+  });
+  const ids = ["en_US-joe-medium", "en_US-mike-medium"];
+  const expectedToken = { version: firstConsent.version, acceptedAt: firstConsent.acceptedAt };
+  try {
+    const downloads = ids.map(id => runtime.downloadModel(id, expectedToken));
+    while (readersWaiting < ids.length) await new Promise(resolve => setImmediate(resolve));
+    assert.equal(started.length, 2);
+    consent = null;
+    const cancelled = await runtime.cancelModelDownloads(expectedToken);
+    assert.equal(cancelled.cancelled, 2);
+    const results = await Promise.all(downloads);
+    assert.ok(results.every(result => result.cancelled === true));
+    assert.ok(ids.every(id => runtime.getModelStateSync(id).status === "not_loaded"));
+    assert.ok(ids.every(id => removed.includes(VOICE_MODELS[id].fileName + ".part")));
+    assert.equal(writerAborts.length, 2);
+
+    const readyId = "en_US-kristin-medium";
+    runtime.setModelState(readyId, { status: "ready", loaded: VOICE_MODELS[readyId].sizeBytes, total: VOICE_MODELS[readyId].sizeBytes, percent: 100 });
+    assert.equal(runtime.getModelStateSync(readyId).status, "ready");
+    assert.equal((await runtime.deleteModel(readyId)).ok, true);
+    assert.ok(removed.includes(VOICE_MODELS[readyId].fileName));
+
+    consent = nextConsent;
+    runtime.downloadModelFile = async (id, signal, token) => {
+      assert.equal(signal.aborted, false);
+      assert.deepEqual(token, { version: nextConsent.version, acceptedAt: nextConsent.acceptedAt });
+      return runtime.setModelState(id, { status: "ready", loaded: VOICE_MODELS[id].sizeBytes, total: VOICE_MODELS[id].sizeBytes, percent: 100 });
+    };
+    const retry = await runtime.downloadModel(ids[0], { version: nextConsent.version, acceptedAt: nextConsent.acceptedAt });
+    assert.equal(retry.status, "ready");
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalNavigator) Object.defineProperty(globalThis, "navigator", originalNavigator);
+    else delete globalThis.navigator;
+  }
+});
+
+test("a download command carrying revoked consent cannot fetch after consent changes", async () => {
+  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  const previousFetch = globalThis.fetch;
+  const oldConsent = { version: 1, acceptedAt: 21 };
+  const currentConsent = { version: 1, acceptedAt: 22 };
+  let consent = oldConsent;
+  let allowPersist;
+  let persistStarted;
+  const reachedPersist = new Promise(resolve => { persistStarted = resolve; });
+  let fetchCalls = 0;
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: {
+    storage: { persisted: async () => false, persist: () => new Promise(resolve => { allowPersist = resolve; persistStarted(); }) }
+  } });
+  globalThis.fetch = async () => { fetchCalls += 1; throw new Error("revoked command reached network"); };
+  const runtime = Object.create(OffscreenRuntime.prototype);
+  Object.assign(runtime, {
+    deletingModels: new Set(), downloadPromises: new Map(), downloadControllers: new Map(),
+    modelStates: new Map(), publish() {}, readDataConsent: async () => consent,
+    checkStoredModel: async id => runtime.setModelState(id, { status: "not_loaded", loaded: 0, total: VOICE_MODELS[id].sizeBytes, percent: 0 })
+  });
+  try {
+    const pending = runtime.downloadModel("en_US-joe-medium", { version: oldConsent.version, acceptedAt: oldConsent.acceptedAt });
+    await reachedPersist;
+    consent = currentConsent;
+    const cancellation = runtime.cancelModelDownloads({ version: oldConsent.version, acceptedAt: oldConsent.acceptedAt });
+    allowPersist();
+    await cancellation;
+    const result = await pending;
+    assert.equal(fetchCalls, 0);
+    assert.equal(result.cancelled, true);
+    assert.equal(runtime.getModelStateSync("en_US-joe-medium").status, "not_loaded");
+  } finally {
+    allowPersist?.();
+    globalThis.fetch = previousFetch;
+    if (originalNavigator) Object.defineProperty(globalThis, "navigator", originalNavigator);
+    else delete globalThis.navigator;
+  }
+});
+
+test("revocation during the initial consent read settles as cancellation", async () => {
+  const previousChrome = globalThis.chrome;
+  const previousFetch = globalThis.fetch;
+  let finishConsentRead;
+  const consentRead = new Promise(resolve => { finishConsentRead = resolve; });
+  let fetchCalls = 0;
+  globalThis.chrome = { runtime: { sendMessage: async () => consentRead } };
+  globalThis.fetch = async () => { fetchCalls += 1; throw new Error("download must stay blocked"); };
+  const runtime = Object.create(OffscreenRuntime.prototype);
+  Object.assign(runtime, {
+    deletingModels: new Set(), downloadPromises: new Map(), downloadControllers: new Map(),
+    modelStates: new Map(), publish() {}, checkStoredModel() { assert.fail("storage must not be checked"); }
+  });
+  try {
+    const pending = runtime.downloadModel("en_US-joe-medium", { version: 1, acceptedAt: 41 });
+    const cancellation = runtime.cancelModelDownloads({ version: 1, acceptedAt: 41 });
+    finishConsentRead({ ok: true, consentToken: null });
+    await cancellation;
+    const result = await pending;
+    assert.equal(result.cancelled, true);
+    assert.equal(fetchCalls, 0);
+    assert.equal(runtime.getModelStateSync("en_US-joe-medium").status, "not_loaded");
+    assert.equal(runtime.downloadPromises.size, 0);
+    assert.equal(runtime.downloadControllers.size, 0);
+  } finally {
+    globalThis.fetch = previousFetch;
+    if (previousChrome === undefined) delete globalThis.chrome;
+    else globalThis.chrome = previousChrome;
+  }
+});
+
+test("a consented download still publishes progress, verifies SHA-256 and ends ready", async () => {
+  const previousChrome = globalThis.chrome;
+  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  const originalFetch = globalThis.fetch;
+  const originalCrypto = Object.getOwnPropertyDescriptor(globalThis, "crypto");
+  const id = "en_US-joe-medium";
+  const model = VOICE_MODELS[id];
+  const consent = { version: 1, acceptedAt: 31 };
+  let consentChecks = 0;
+  globalThis.chrome = { runtime: { sendMessage: async message => {
+    assert.equal(message.type, "DATA_CONSENT_CHECK");
+    consentChecks += 1;
+    return { ok: true, consentToken: consent };
+  } } };
+  const states = [];
+  let moved = false;
+  const directory = {
+    removeEntry: async () => {},
+    getFileHandle: async name => name === model.fileName + ".part" ? {
+      createWritable: async () => ({ write: async () => {}, close: async () => {}, abort: async () => {} }),
+      getFile: async () => ({ size: model.sizeBytes, arrayBuffer: async () => new Uint8Array([7, 8]).buffer }),
+      move: async target => { assert.equal(target, model.fileName); moved = true; }
+    } : { createWritable: async () => ({ write: async () => {}, close: async () => {}, abort: async () => {} }) }
+  };
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: {
+    storage: { persisted: async () => true, getDirectory: async () => ({ getDirectoryHandle: async () => directory }) }
+  } });
+  globalThis.fetch = async (_url, options) => {
+    assert.ok(options.signal instanceof AbortSignal);
+    return {
+      ok: true, headers: { get: () => String(model.sizeBytes) },
+      body: { getReader: () => {
+        let readCount = 0;
+        return { read: async () => readCount++ === 0
+          ? { done: false, value: new Uint8Array([1, 2, 3]) }
+          : { done: true }, cancel: async () => {} };
+      } }
+    };
+  };
+  const digestBytes = Uint8Array.from(model.sha256.match(/../g), value => Number.parseInt(value, 16));
+  Object.defineProperty(globalThis, "crypto", { configurable: true, value: {
+    subtle: { digest: async (_algorithm, bytes) => {
+      assert.equal(bytes.byteLength, 2);
+      return digestBytes.buffer;
+    } }
+  } });
+  const runtime = Object.create(OffscreenRuntime.prototype);
+  let workerStarts = 0, synthesisStarts = 0;
+  Object.assign(runtime, {
+    modelStates: new Map(), publish: (_type, payload) => states.push(payload.modelState),
+    deletingModels: new Set(), downloadPromises: new Map(), downloadControllers: new Map(),
+    checkStoredModel: async () => ({ status: "not_loaded" }),
+    session: { enabled: true, voiceId: id, userPaused: false },
+    ensureWorker: async voiceId => { assert.equal(voiceId, id); workerStarts += 1; },
+    pumpSynthesis() { synthesisStarts += 1; }
+  });
+  try {
+    const result = await runtime.downloadModel(id, {
+      version: consent.version, acceptedAt: consent.acceptedAt
+    });
+    assert.equal(result.status, "ready");
+    assert.equal(moved, true);
+    assert.deepEqual(states.map(state => state.status), ["downloading", "downloading", "verifying", "ready"]);
+    assert.equal(states[1].loaded, 3);
+    assert.equal(states[2].percent, 100);
+    assert.ok(consentChecks > 1);
+    assert.equal(workerStarts, 1);
+    assert.equal(synthesisStarts, 1);
+  } finally {
+    if (previousChrome === undefined) delete globalThis.chrome;
+    else globalThis.chrome = previousChrome;
+    globalThis.fetch = originalFetch;
+    if (originalNavigator) Object.defineProperty(globalThis, "navigator", originalNavigator);
+    else delete globalThis.navigator;
+    if (originalCrypto) Object.defineProperty(globalThis, "crypto", originalCrypto);
+    else delete globalThis.crypto;
   }
 });
 
@@ -680,7 +965,9 @@ test("starting one Ukrainian download does not start or mark the other speakers"
   runtime.modelStates = new Map();
   runtime.deletingModels = new Set();
   runtime.downloadPromises = new Map();
+  runtime.downloadControllers = new Map();
   runtime.publish = () => {};
+  runtime.readDataConsent = async () => ({ version: 1, acceptedAt: 1 });
   runtime.checkStoredModel = async () => ({ status: "not_loaded" });
   const started = [];
   runtime.downloadModelFile = async id => {

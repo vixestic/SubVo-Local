@@ -65,5 +65,5 @@ test("statistics consume live page state, natural speech completion and playback
   }
   assert.match(html, /1,00× — обычный темп; значение ниже 1,00× означает ускоренную речь/);
   assert.match(popup, /page\.speaking === true \? Number\(page\.speakingLengthScale\) : Number\.NaN/);
-  assert.match(popup, /ui\.statsSpeechSpeed\.textContent = Number\.isFinite\(speechScale\)[\s\S]*?Нет активной реплики/);
+  assert.match(popup, /ui\.statsSpeechSpeed\.textContent = Number\.isFinite\(speechScale\)[\s\S]*?t\("m041"\)/);
 });

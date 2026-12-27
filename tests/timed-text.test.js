@@ -1,3 +1,4 @@
+import { displayMessage } from "../src/shared/i18n.js";
 /*!
  * SPDX-FileCopyrightText: 2026 Vixestic
  * SPDX-License-Identifier: GPL-3.0-only
@@ -73,7 +74,7 @@ test("failed HTTP responses, including 429, remain failures and expose only a re
     timedTextResponseFailure({ status: 503, contentType: "application/json" }),
     { code: "http", status: 503 }
   );
-  assert.match(timedTextFailureMessage({ code: "rate_limited", status: 429 }), /429/);
+  assert.match(displayMessage(timedTextFailureMessage({ code: "rate_limited", status: 429 })), /429/);
   assert.doesNotMatch(timedTextFailureMessage({ code: "rate_limited", status: 429 }), /private body/);
 });
 
@@ -83,7 +84,7 @@ test("HTTP 200 HTML is rejected without parsing or exposing its body", () => {
     timedTextResponseFailure({ status: 200, contentType: "text/html; charset=UTF-8", payload: html }),
     { code: "html", status: 200 }
   );
-  assert.throws(() => parseCaptions(html, "json3"), /HTML-страницу ошибки/);
+  assert.throws(() => parseCaptions(html, "json3"), error => /HTML-страницу ошибки/.test(displayMessage(error.message)));
   assert.doesNotMatch(timedTextFailureMessage({ code: "html" }), /private server diagnostics/);
 });
 
@@ -97,10 +98,8 @@ test("XHR JSON response is serialized even when responseText is unavailable", ()
 
 test("unsupported response formats are reported instead of accepted as empty captions", () => {
   assert.throws(
-    () => parseCaptions("unrecognized server response", "binary-v9"),
-    /Формат ответа YouTube с субтитрами не поддерживается/
-  );
-  assert.match(timedTextFailureMessage({ code: "unsupported" }), /не поддерживается/);
+    () => parseCaptions("unrecognized server response", "binary-v9"), error => /Формат ответа YouTube с субтитрами не поддерживается/.test(displayMessage(error.message)));
+  assert.match(displayMessage(timedTextFailureMessage({ code: "unsupported" })), /не поддерживается/);
 });
 
 test("decoded translated captions up to 6 MB are accepted and larger payloads stay bounded", () => {
@@ -159,6 +158,6 @@ test("SRT and WebVTT always include required timestamps", () => {
 });
 
 test("subtitle exports reject unknown formats and empty tracks", () => {
-  assert.throws(() => serializeSubtitles({ format: "xml", cues: [{ start: 0, end: 1, text: "x" }] }), /формат TXT, JSON, SRT или WebVTT/);
-  assert.throws(() => serializeSubtitles({ format: "txt", cues: [] }), /нет фраз/);
+  assert.throws(() => serializeSubtitles({ format: "xml", cues: [{ start: 0, end: 1, text: "x" }] }), error => /формат TXT, JSON, SRT или WebVTT/.test(displayMessage(error.message)));
+  assert.throws(() => serializeSubtitles({ format: "txt", cues: [] }), error => /нет фраз/.test(displayMessage(error.message)));
 });

@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Additional terms: see LICENSES/SUBVO-ADDITIONAL-TERMS.md in the project root.
  */
+import { message as uiMessage, messageKey } from "../shared/ui-message.js";
 import { LIMITS } from "../shared/protocol.js";
 
 export const MIN_VALID_TRACK_PHRASES = 3;
@@ -73,23 +74,23 @@ export function normalizeXhrTimedTextBody(responseType, response, responseText) 
 export function timedTextFailureMessage(failure = {}) {
   switch (failure.code) {
     case "rate_limited":
-      return "YouTube временно ограничил запрос субтитров (HTTP 429). Повторите позже.";
+      return uiMessage("m237");
     case "http":
-      return `YouTube вернул ошибку HTTP ${Number(failure.status) || "?"} при загрузке субтитров.`;
+      return uiMessage("m238", {p0: Number(failure.status) || "?"});
     case "html":
-      return "YouTube вернул страницу ошибки вместо данных субтитров.";
+      return uiMessage("m239");
     case "too_large":
-      return "Ответ субтитров YouTube слишком большой для обработки.";
+      return uiMessage("m240");
     case "unsupported":
-      return "Формат ответа YouTube с субтитрами не поддерживается.";
+      return uiMessage("m241");
     case "too_few":
-      return "В ответе выбранной дорожки пока недостаточно корректных фраз.";
+      return uiMessage("m242");
     case "empty":
-      return "Ответ YouTube получен, но в нём не найдено корректных фраз субтитров.";
+      return uiMessage("m243");
     case "aborted":
-      return "Загрузка выбранной дорожки была прервана. Выберите её ещё раз.";
+      return uiMessage("m244");
     case "network":
     default:
-      return "Не удалось загрузить субтитры от YouTube. Проверьте соединение и повторите.";
+      return uiMessage("m245");
   }
 }

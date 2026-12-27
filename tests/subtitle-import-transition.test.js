@@ -1,3 +1,4 @@
+import { displayMessage } from "../src/shared/i18n.js";
 /*!
  * SPDX-FileCopyrightText: 2026 Vixestic
  * SPDX-License-Identifier: GPL-3.0-only
@@ -12,6 +13,7 @@ import { SubtitleSources } from "../src/content/subtitle-sources.js";
 import { normalizeSettings } from "../src/shared/protocol.js";
 import { VoiceResumeGate } from "../src/content/voice-resume-gate.js";
 import { ACCENT_THEMES } from "../src/popup/themes.js";
+import { SUBTITLE_DATA_CONSENT_VERSION } from "../src/shared/data-consent.js";
 
 const source = (await readFile("src/content/youtube-content.js", "utf8"))
   .replace("const controller = new YouTubeController();", "export { YouTubeController };");
@@ -43,18 +45,71 @@ function fixture() {
   const sessions = [];
   Object.assign(controller, {
     settings: normalizeSettings(), subtitleSources: new SubtitleSources(),
+    dataConsent: true,
     video: { currentTime: 2.5, readyState: 4, duration: 100 }, videoId: "v1", videoMetadataId: "v1",
     syncPage() {}, pushState() {}, makeId: () => "file-id",
     snapshot() { return { source: this.activeSource, fileAvailable: !!this.fileTrack }; },
     enabled: true, clearVoiceWork: async () => ({ ok: true }),
     startFreshSession() { sessions.push({ source: this.activeSource, phrases: this.playbackPhrases, cursor: this.queueCursor }); },
     trackVideoId: "v1", trackKey: "yt", trackPending: false,
+    sourceCuesByKey: new Map([["yt", { start: 0, end: 1, text: "YouTube" }]]),
+    pendingTrackCues: new Map(), pendingTrackSourceCues: new Map(),
     phrases: [0, 1, 2].map(i => ({ start: i, end: i + 1, text: "YouTube " + i })),
     youtubeCues: [0, 1, 2].map(i => ({ start: i, end: i + 1, text: "YouTube " + i })),
     cuesByKey: new Map([["yt", { start: 0, end: 1, text: "YouTube" }]])
   });
   return { controller, sessions };
 }
+
+test("bridge readiness only schedules an explicit reload hint after the enabled-caption wait", () => {
+  const { controller: c } = fixture();
+  const previous = {
+    window: globalThis.window,
+    location: globalThis.location,
+    document: globalThis.document,
+    setTimeout: globalThis.setTimeout,
+    clearTimeout: globalThis.clearTimeout
+  };
+  const timers = [];
+  let published = 0;
+  const fakeWindow = {};
+  globalThis.window = fakeWindow;
+  globalThis.location = { href: "https://www.youtube.com/watch?v=v1", origin: "https://www.youtube.com" };
+  globalThis.document = { querySelector: () => ({ getAttribute: () => "true" }) };
+  globalThis.setTimeout = (callback, delay) => { timers.push({ callback, delay }); return timers.length; };
+  globalThis.clearTimeout = () => {};
+  Object.assign(c, {
+    bridgeReady: false, dataConsent: true, videoId: "v1", activeSource: "youtube", video: {},
+    trackVideoId: "", trackKey: "", trackPending: false, youtubeCaptionsVisible: true,
+    error: "", reloadYouTubeHintTimer: null, reloadYouTubeRequired: false,
+    pushState() { published += 1; }
+  });
+  try {
+    c.onPageMessage({
+      source: fakeWindow,
+      origin: globalThis.location.origin,
+      data: {
+        channel: "subvo-local.caption-bridge.v1", marker: "subvo-local", type: "BRIDGE_READY",
+        consentVersion: SUBTITLE_DATA_CONSENT_VERSION
+      }
+    });
+    assert.equal(c.reloadYouTubeRequired, false);
+    assert.equal(timers.length, 1);
+    assert.equal(timers[0].delay, 1800);
+    assert.ok(published > 0);
+    timers[0].callback();
+    assert.equal(c.reloadYouTubeRequired, true);
+    c.trackPending = true;
+    c.scheduleYouTubeReloadHint();
+    assert.equal(c.reloadYouTubeRequired, false);
+  } finally {
+    globalThis.window = previous.window;
+    globalThis.location = previous.location;
+    globalThis.document = previous.document;
+    globalThis.setTimeout = previous.setTimeout;
+    globalThis.clearTimeout = previous.clearTimeout;
+  }
+});
 
 test("import prepares before replacing and switches the live queue in both directions", async () => {
   const { controller: c, sessions } = fixture();
@@ -68,6 +123,62 @@ test("import prepares before replacing and switches the live queue in both direc
   assert.equal((await c.selectSubtitleSource("youtube")).ok, true);
   assert.equal(sessions.at(-1).source, "youtube");
   assert.ok(c.fileTrack);
+});
+
+test("file import and restored session are blocked before explicit data consent", async () => {
+  const { controller: c } = fixture();
+  c.dataConsent = false;
+  let backgroundCalls = 0;
+  c.sendBackground = async () => { backgroundCalls += 1; return {}; };
+  const imported = await c.importSubtitleFile({ filename: "ok.srt", videoId: "v1", text: srt });
+  assert.equal(imported.consentRequired, true);
+  assert.equal(c.fileTrack, null);
+  await c.restoreSubtitleSession("v1");
+  assert.equal(backgroundCalls, 0);
+  assert.equal(c.activeSource, "youtube");
+});
+
+test("revoking consent disables speech, clears subtitle caches and closes the page bridge", async () => {
+  const { controller: c } = fixture();
+  c.dataConsent = true;
+  c.subtitleSources.replaceFile({ id: "file", videoId: "v1", filename: "ok.srt", phrases: [{ text: "hello" }] });
+  c.trackKey = "yt";
+  c.trackVideoId = "v1";
+  c.trackLabel = "English";
+  c.cuesByKey.set("yt", { text: "caption" });
+  c.sourceCuesByKey.set("yt", { text: "caption" });
+  c.pendingTrackCues.set("yt", { text: "caption" });
+  c.pendingTrackSourceCues.set("yt", { text: "caption" });
+  c.spokenPhraseCounter = { select(value) { this.identity = value; } };
+  c.cancelVoiceResume = () => {};
+  c.disable = ({ message }) => { c.enabled = false; c.error = message; };
+  c.clearVoiceWork = async () => { c.sessionActive = false; };
+  c.unbindVideo = () => { c.video = null; };
+  c.voicePreview = null;
+  c.pendingTrackRequestId = 5;
+  c.trackPending = true;
+  c.pushState = () => {};
+  const previousWindow = globalThis.window;
+  const previousLocation = globalThis.location;
+  const posted = [];
+  globalThis.window = { postMessage: message => posted.push(message) };
+  globalThis.location = { origin: "https://www.youtube.com" };
+  try {
+    await c.revokeDataConsent();
+  } finally {
+    globalThis.window = previousWindow;
+    globalThis.location = previousLocation;
+  }
+  assert.equal(c.dataConsent, false);
+  assert.equal(c.enabled, false);
+  assert.equal(c.fileTrack, null);
+  assert.equal(c.trackKey, "");
+  assert.equal(c.cuesByKey.size, 0);
+  assert.equal(c.sourceCuesByKey.size, 0);
+  assert.equal(c.pendingTrackCues.size, 0);
+  assert.equal(c.pendingTrackSourceCues.size, 0);
+  assert.equal(c.trackPending, false);
+  assert.equal(posted.at(-1).type, "BRIDGE_REVOKE");
 });
 
 test("bad imports and preparation failures preserve the active file and queue", async (t) => {
@@ -133,7 +244,7 @@ test("worker forwards import and selection to the content controller", async () 
   globalThis.chrome = {
     runtime: { getURL: p => "chrome-extension://test/" + p,
       onMessage: { addListener(fn) { listener = fn; } } },
-    storage: { session: {} },
+    storage: { session: {}, local: { async get(key) { return key === "subtitleDataConsent" ? { subtitleDataConsent: { version: 1, acceptedAt: 1 } } : {}; } } },
     tabs: { query: async () => [{ id: 7, url: "https://www.youtube.com/watch?v=v1" }],
       sendMessage: async (id, message) => {
         assert.equal(id, 7);
@@ -205,7 +316,7 @@ test("a session quota failure leaves the imported file usable", async () => {
   assert.equal((await c.selectSubtitleSource("file")).ok, true);
   await c.subtitleSaveTail;
   assert.equal(c.playbackPhrases.length, 2);
-  assert.match(c.subtitleStorageNotice, /Не удалось сохранить/);
+  assert.match(displayMessage(c.subtitleStorageNotice), /Не удалось сохранить/);
   const previous = c.fileTrack;
   c.settings = normalizeSettings({ rememberSubtitles: false });
   c.persistSubtitleSession();

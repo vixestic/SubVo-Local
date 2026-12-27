@@ -28,6 +28,7 @@ const entries = [
   ["src/content/page-bridge.js", "content/page-bridge.js", "iife"],
   ["src/content/youtube-content.js", "content/youtube-content.js", "iife"],
   ["src/offscreen/offscreen.js", "offscreen.js", "esm"],
+  ["src/offscreen/phonemizer-worker.js", "workers/phonemizer-worker.js", "iife"],
   ["src/offscreen/piper-worker.js", "workers/piper-worker.js", "iife"],
   ["popup/popup.js", "popup/popup.js", "esm"]
 ];
@@ -49,7 +50,6 @@ await copy("manifest.json", resolve(out, "manifest.json"));
 await copy("popup/popup.html", resolve(out, "popup/popup.html"));
 await copy("popup/popup.css", resolve(out, "popup/popup.css"));
 await copy("src/offscreen/offscreen.html", resolve(out, "offscreen.html"));
-await copy("src/offscreen/phonemizer-worker.js", resolve(out, "workers/phonemizer-worker.js"));
 await copy("src/content/wait-indicator.css", resolve(out, "content/wait-indicator.css"));
 await copy("assets/icons/settings.svg", resolve(out, "assets/icons/settings.svg"));
 await copy("assets/model/uk_UA-ukrainian_tts-medium.onnx.json", resolve(out, "assets/model/uk_UA-ukrainian_tts-medium.onnx.json"));
@@ -57,6 +57,9 @@ await copy("assets/model/ru_RU-igm3804-medium.onnx.json", resolve(out, "assets/m
 await copy("assets/model/ru_RU-april420-medium.onnx.json", resolve(out, "assets/model/ru_RU-april420-medium.onnx.json"));
 await copy("assets/model/ru_RU-nara426-medium.onnx.json", resolve(out, "assets/model/ru_RU-nara426-medium.onnx.json"));
 await copy("assets/model/ru_RU-kat580-medium.onnx.json", resolve(out, "assets/model/ru_RU-kat580-medium.onnx.json"));
+await copy("assets/model/en_US-kristin-medium.onnx.json", resolve(out, "assets/model/en_US-kristin-medium.onnx.json"));
+await copy("assets/model/en_US-joe-medium.onnx.json", resolve(out, "assets/model/en_US-joe-medium.onnx.json"));
+await copy("assets/model/en_US-mike-medium.onnx.json", resolve(out, "assets/model/en_US-mike-medium.onnx.json"));
 
 for (const [from, to] of [
   ["node_modules/onnxruntime-web/dist/ort.min.js", "vendor/ort/ort.min.js"],
@@ -87,6 +90,8 @@ await copy("third_party/piper/source.zip",
 await copy("MODEL_PROVENANCE.md", resolve(out, "MODEL_PROVENANCE.md"));
 await copy("README.md", resolve(out, "README.md"));
 await copy("PRIVACY.md", resolve(out, "PRIVACY.md"));
+await copy("PRIVACY.uk.md", resolve(out, "PRIVACY.uk.md"));
+await copy("PRIVACY.en.md", resolve(out, "PRIVACY.en.md"));
 await copy("STORE_LISTING_DRAFT.md", resolve(out, "STORE_LISTING_DRAFT.md"));
 await copy("QA_CHECKLIST.md", resolve(out, "QA_CHECKLIST.md"));
 await copy("LICENSE", resolve(out, "LICENSE"));

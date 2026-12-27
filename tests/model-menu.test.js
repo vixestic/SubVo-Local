@@ -10,7 +10,7 @@ import { describeVoiceModelRow, shortVoiceModelName, truncateSubtitleFilename, v
 
 test("voice language labels come from metadata for every registered model", () => {
   const models = Object.values(VOICE_MODELS);
-  assert.deepEqual(models.map(voiceLanguageLabel), ["RU", "RU", "RU", "RU", "UK", "UK", "UK"]);
+  assert.deepEqual(models.map(voiceLanguageLabel), ["RU", "RU", "RU", "RU", "UK", "UK", "UK", "EN", "EN", "EN"]);
   assert.equal(voiceLanguageLabel({ name: "Russian", phonemeType: "espeak", languageCode: "uk_UA" }), "UK");
   assert.equal(voiceLanguageLabel({ languageCode: "en-US" }), "EN");
   assert.equal(voiceLanguageLabel({ name: "Lada" }), "");
@@ -18,12 +18,15 @@ test("voice language labels come from metadata for every registered model", () =
 
 test("each registered Piper model exposes its exact id and name without coupling download to selection", () => {
   const models = Object.values(VOICE_MODELS);
-  assert.equal(models.length, 7);
-  assert.deepEqual(models.map(shortVoiceModelName), ["igm3804", "April420", "Nara426", "Kat580", "Lada", "Mykyta", "Tetiana"]);
+  assert.equal(models.length, 10);
+  assert.deepEqual(models.map(shortVoiceModelName), ["igm3804", "April420", "Nara426", "Kat580", "Lada", "Mykyta", "Tetiana", "Kristin", "Joe", "Mike"]);
   for (const model of models) {
     const view = describeVoiceModelRow(model, { status: "not_loaded" });
     assert.equal(view.actionLabel, "Загрузить");
-    assert.equal(view.detail, model.id.startsWith("uk_") ? "76,7 МБ" : "63,5 МБ");
+    const expectedSize = model.id.startsWith("uk_") ? "76,7 МБ"
+      : model.id === "en_US-joe-medium" || model.id === "en_US-mike-medium" ? "63,2 МБ"
+        : "63,5 МБ";
+    assert.equal(view.detail, expectedSize);
     assert.equal(model.id, VOICE_MODELS[model.id].id);
   }
 });

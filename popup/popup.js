@@ -3,15 +3,19 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Additional terms: see LICENSES/SUBVO-ADDITIONAL-TERMS.md in the project root.
  */
+import { t, message as uiMessage, messageKey, displayMessage, formatNumber, countLabel, getLocale, voiceDisplayName, localizeDom, privacyDocument } from "../src/shared/i18n.js";
+import { installLanguageSwitcher } from "../src/popup/language-switcher.js";
 import { ACCENT_THEMES, applyAccent, TELEGRAM_URL } from "../src/popup/themes.js";
 import { DEFAULT_VOICE_ID, getVoiceModel, normalizeSettings, VOICE_MODELS } from "../src/shared/protocol.js";
+import { hasSubtitleDataConsent, SUBTITLE_DATA_CONSENT_KEY, SUBTITLE_DATA_CONSENT_MESSAGE, SUBTITLE_DATA_CONSENT_VERSION } from "../src/shared/data-consent.js";
 import { subtitleLanguageBadge } from "../src/shared/subtitle-language.js";
 import { makeSubtitleFilename, serializeSubtitles } from "../src/export/subtitles.js";
 import { chooseStatusMessage, ErrorDismissal, NotificationStore, OperationGuard } from "../src/popup/status-message.js";
+import { withUiTimeout } from "../src/popup/model-state-request.js";
 import { normalizeExportFormat, updateExportTimestampState } from "../src/popup/export-dialog-state.js";
 import { formatSourceCueCount, splitSubtitleFilename } from "../src/popup/subtitle-source-label.js";
 import { getVideoTitleMotion, VIDEO_TITLE_END_PAUSE_MS, VIDEO_TITLE_START_DELAY_MS } from "../src/popup/video-title-motion.js";
-import { describeVoiceModelRow, formatModelBytes, shortVoiceModelName, truncateSubtitleFilename, userFacingModelError, voiceLanguageLabel } from "../src/popup/model-menu.js";
+import { describeVoiceModelRow, formatModelBytes, groupVoiceModelsByLanguage, shortVoiceModelName, truncateSubtitleFilename, userFacingModelError, modelErrorMessage, voiceLanguageLabel } from "../src/popup/model-menu.js";
 
 const scope = "SubVoLocal";
 const DEFAULT_SETTINGS = normalizeSettings();
@@ -21,13 +25,17 @@ const el = (id) => document.getElementById(id);
 const ui = {
   aboutOpen: el("about-open"), aboutDialog: el("about-dialog"), aboutDialogClose: el("about-dialog-close"),
   aboutVersion: el("about-version"), aboutTelegram: el("about-telegram"),
+  dataConsentDialog: el("data-consent-dialog"), dataConsentClose: el("data-consent-close"),
+  dataConsentCheckbox: el("data-consent-checkbox"), dataConsentContinue: el("data-consent-continue"),
+  dataConsentRefuse: el("data-consent-refuse"), dataConsentError: el("data-consent-error"),
+  dataConsentNotice: el("data-consent-notice"), dataConsentOpen: el("data-consent-open"), dataConsentRevoke: el("data-consent-revoke"),
   minimumVideoRate: el("minimum-video-rate"), accentColor: el("accent-color"),
   omitSquare: el("omit-square"), omitRound: el("omit-round"), dismissError: el("dismiss-error"),
   normalizeSubtitles: el("normalize-subtitles"),
   prepareWhilePaused: el("prepare-while-paused"),
   rememberSubtitles: el("remember-subtitles"),
   toggle: el("toggle-voice"), toggleLabel: el("toggle-label"),
-  status: el("status-message"), statusText: el("status-text"),
+  status: el("status-message"), statusText: el("status-text"), statusAction: el("status-action"),
   statusDetailsToggle: el("status-details-toggle"), statusDetails: el("status-details"),
   bufferValue: el("buffer-value"),
   videoValue: el("video-value"), videoTitleText: el("video-title-text"), videoTitleCopy: el("video-title-copy"),
@@ -65,6 +73,7 @@ for (const [id, path] of [
   ["about-license-terms", "LICENSES/SUBVO-ADDITIONAL-TERMS.md"],
   ["about-third-party-notices", "LICENSES/THIRD_PARTY_NOTICES.md"]
 ]) el(id).href = chrome.runtime.getURL(path);
+el("data-consent-privacy").href = chrome.runtime.getURL("PRIVACY.md");
 
 let status = { state: null, modelState: { status: "not_loaded", percent: 0 }, modelStates: {} };
 let settings = { ...DEFAULT_SETTINGS };
@@ -83,6 +92,10 @@ const operations = new OperationGuard();
 const notifications = new NotificationStore({ onChange: () => render() });
 function notify(type, text, details = "") {
   localActionError = "";
+  if (type === "error" && !messageKey(text)) {
+    details ||= String(text);
+    text = uiMessage("error.unexpected");
+  }
   notifications.publish({ type, text, details, lifetime: type === "error" || type === "processing" ? 0 : 5000 });
 }
 let statusMessageId = "";
@@ -92,19 +105,44 @@ let videoTitleAnimation = null;
 let videoTitleAnimationTimer = null;
 let uploadVideoId = "";
 let uploadPending = false;
+let dataConsentGranted = false;
+let pendingConsentFilePicker = false;
+let consentWritePromise = Promise.resolve();
 const modelOperations = new Set();
+const modelDownloadsInProgress = new Set();
 const modelRows = new Map();
-let modelStateCheckPromise = null;
+const modelStateCheckPromises = new Map();
+const modelStateRevisions = new Map();
+let statusRefreshSequence = 0;
 let openMenu = null;
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 
+function updateDataConsentUi() {
+  ui.dataConsentNotice.hidden = dataConsentGranted;
+  ui.dataConsentRevoke.disabled = !dataConsentGranted;
+}
+
+function openDataConsent({ resumeFilePicker = false } = {}) {
+  if (dataConsentGranted) return false;
+  pendingConsentFilePicker ||= resumeFilePicker;
+  ui.dataConsentCheckbox.checked = false;
+  ui.dataConsentContinue.disabled = true;
+  ui.dataConsentError.hidden = true;
+  ui.dataConsentError.textContent = "";
+  if (!ui.dataConsentDialog.open) ui.dataConsentDialog.showModal();
+  updateDataConsentUi();
+  return true;
+}
+
+function dismissDataConsent() {
+  pendingConsentFilePicker = false;
+  if (ui.dataConsentDialog.open) ui.dataConsentDialog.close();
+  notify("warning", SUBTITLE_DATA_CONSENT_MESSAGE);
+}
+
 function pluralizeCueCount(value) {
   const count = Math.max(0, Math.trunc(Number(value) || 0));
-  const lastTwo = count % 100;
-  const last = count % 10;
-  const form = last === 1 && lastTwo !== 11 ? "реплика"
-    : last >= 2 && last <= 4 && (lastTwo < 12 || lastTwo > 14) ? "реплики" : "реплик";
-  return `${count} ${form}`;
+  return countLabel("cue", count);
 }
 
 function scheduleMarqueeMeasure(viewport, text, copy, track) {
@@ -209,8 +247,8 @@ function renderExportFormat() {
   ui.timestamps.checked = next.timestampsChecked;
   ui.timestampsLabel.classList.toggle("timestamps-required", next.timestampsDisabled);
   ui.timestampsLabel.title = next.timestampsDisabled
-    ? "Для SRT и WebVTT временные метки обязательны."
-    : "Добавлять временные метки в TXT и JSON.";
+    ? t("m003")
+    : t("m004");
 }
 ui.exportFormat.addEventListener("change", () => {
   renderExportFormat();
@@ -230,8 +268,8 @@ function renderDuckLevel() {
   ui.duckLevel.style.setProperty("--range-fill", ui.duckLevel.value + "%");
   ui.duckLevel.disabled = !settings.duckingEnabled;
   ui.duckLevel.title = settings.duckingEnabled
-    ? "Громкость видео во время речи Piper"
-    : "Приглушение выключено. Включите его в настройках.";
+    ? t("m005")
+    : t("m006");
 }
 
 function renderSpeechVolume() {
@@ -258,17 +296,18 @@ function renderStatusMessage(page, model) {
   ui.status.setAttribute("aria-hidden", String(!isVisible));
   ui.status.inert = !isVisible;
   ui.status.dataset.kind = message.kind;
+  ui.statusAction.hidden = message.action !== "reload-youtube";
 
   if (message.id !== statusMessageId) {
     statusMessageId = message.id;
     statusDetailsExpanded = false;
-    ui.statusText.textContent = message.text;
-    ui.statusDetails.textContent = message.details;
+    ui.statusText.textContent = displayMessage(message.text, { allowPlain: true });
+    ui.statusDetails.textContent = displayMessage(message.details, { allowPlain: true });
     ui.statusDetails.hidden = true;
     ui.statusDetailsToggle.setAttribute("aria-expanded", "false");
-    ui.statusDetailsToggle.hidden = !message.details && !statusTextOverflows(message.text);
-    ui.statusDetailsToggle.textContent = "Подробнее";
-    ui.status.title = message.details ? "" : message.text;
+    ui.statusDetailsToggle.hidden = !message.details && !statusTextOverflows(ui.statusText.textContent);
+    ui.statusDetailsToggle.textContent = t("m007");
+    ui.status.title = message.details ? "" : ui.statusText.textContent;
   }
   if (!isVisible && statusDetailsExpanded) {
     statusDetailsExpanded = false;
@@ -276,6 +315,20 @@ function renderStatusMessage(page, model) {
     ui.statusDetailsToggle.setAttribute("aria-expanded", "false");
   }
 }
+
+ui.statusAction.addEventListener("click", async () => {
+  if (!dataConsentGranted || status.state?.reloadYouTubeRequired !== true || ui.statusAction.disabled) return;
+  ui.statusAction.disabled = true;
+  try {
+    const response = await send("RELOAD_YOUTUBE_PAGE");
+    if (response?.ok === false) notify("error", response.error || uiMessage("m008"));
+  } catch {
+    notify("error", uiMessage("m008"));
+  } finally {
+    ui.statusAction.disabled = false;
+    render();
+  }
+});
 
 function statusTextOverflows(text) {
   // Measure using the same two-line layout after the text has been rendered.
@@ -296,13 +349,13 @@ function send(type, payload = {}) {
 function formatBytes(value) {
   const bytes = Math.max(0, Number(value) || 0);
   return bytes >= 1_000_000
-    ? (bytes / 1_000_000).toLocaleString("ru-RU", { maximumFractionDigits: 1 }) + " МБ"
-    : Math.round(bytes / 1_000) + " КБ";
+    ? (bytes / 1_000_000).toLocaleString(getLocale(), { maximumFractionDigits: 1 }) + t("m010")
+    : Math.round(bytes / 1_000) + t("m011");
 }
 
 function setDot(node, state) {
   node.className = "state-dot " + (state ? "state-good" : "state-muted");
-  node.setAttribute("aria-label", state ? "Доступно" : "Недоступно");
+  node.setAttribute("aria-label", state ? t("m012") : t("m013"));
 }
 
 function stateForVoice(voiceId) {
@@ -314,22 +367,31 @@ function stateForVoice(voiceId) {
   return status.modelStates?.[voiceId] ?? { status: "checking", voiceId };
 }
 
+function modelStateRevision(voiceId) {
+  return modelStateRevisions.get(voiceId) ?? 0;
+}
+
+function invalidateModelStateRequest(voiceId) {
+  modelStateRevisions.set(voiceId, modelStateRevision(voiceId) + 1);
+  modelStateCheckPromises.delete(voiceId);
+}
+
 function renderModel() {
   const voice = getVoiceModel(settings.voiceId);
   const current = stateForVoice(voice.id);
   const page = status.state;
   const inUse = page?.enabled === true && page?.voiceId === voice.id;
-  ui.voiceSelectedName.textContent = voice.name;
+  ui.voiceSelectedName.textContent = voiceDisplayName(voice);
   ui.voiceSelectedLanguage.textContent = voiceLanguageLabel(voice);
   ui.voiceSelectedLanguage.hidden = !ui.voiceSelectedLanguage.textContent;
-  ui.voiceSelectedName.title = `${voice.name} · ${voice.id}`;
+  ui.voiceSelectedName.title = `${voiceDisplayName(voice)} · ${voice.id}`;
   ui.modelBadge.className = "model-badge";
-  ui.modelBadge.textContent = current.status === "ready" ? "Модель готова"
-    : current.status === "downloading" || current.status === "verifying" ? "Загрузка модели"
-      : current.status === "error" ? "Ошибка модели" : "Модель не загружена";
+  ui.modelBadge.textContent = current.status === "ready" ? t("m014")
+    : current.status === "downloading" || current.status === "verifying" ? t("m015")
+      : current.status === "error" ? t("m016") : t("m017");
   ui.modelBadge.classList.toggle("ready", current.status === "ready");
   ui.modelBadge.classList.toggle("error", current.status === "error");
-  ui.modelBadge.title = current.status === "error" ? userFacingModelError(current.error) : voice.label;
+  ui.modelBadge.title = current.status === "error" ? userFacingModelError(current.error) : voiceDisplayName(voice);
   const inline = describeVoiceModelRow(voice, current, {
     selected: true,
     inUse,
@@ -338,7 +400,7 @@ function renderModel() {
   const transferring = inline.kind === "downloading" || inline.kind === "verifying" || inline.kind === "processing";
   ui.voiceInlineDetail.textContent = transferring
     ? inline.detail
-    : current.status === "error" ? "Ошибка загрузки" : "";
+    : current.status === "error" ? t("m018") : "";
   ui.voiceInlineDetail.title = current.status === "error" ? userFacingModelError(current.error) : inline.detail;
   ui.voiceInlineSize.textContent = transferring ? "" : formatModelBytes(voice.sizeBytes);
   ui.voiceInlineSize.hidden = transferring;
@@ -346,48 +408,62 @@ function renderModel() {
   ui.voiceInlineAction.textContent = inline.actionLabel;
   ui.voiceInlineAction.disabled = inline.actionDisabled || modelOperations.has(voice.id);
   ui.voiceInlineAction.title = inline.action === "delete" && (inline.actionDisabled || inUse)
-    ? "Сначала выберите другой голос и остановите его использование"
-    : inline.action === "delete" ? `Удалить модель ${voice.name}`
-      : `Загрузить модель ${voice.name}`;
-  ui.voiceInlineAction.setAttribute("aria-label", `${inline.actionLabel || "Действие"}: ${voice.name}`);
+    ? t("m019")
+    : inline.action === "delete" ? t("m020", {p0: voiceDisplayName(voice)})
+      : t("m021", {p0: voiceDisplayName(voice)});
+  ui.voiceInlineAction.setAttribute("aria-label", `${inline.actionLabel || t("action")}: ${voiceDisplayName(voice)}`);
   ui.voicePreview.disabled = voicePreviewPending || current.status !== "ready";
   renderVoiceMenu();
 }
 
 function ensureVoiceMenuRows() {
   if (modelRows.size) return;
-  for (const model of Object.values(VOICE_MODELS)) {
-    const row = document.createElement("div");
-    row.className = "voice-model-row";
-    const choice = document.createElement("button");
-    choice.type = "button";
-    choice.className = "voice-option-main";
-    choice.setAttribute("role", "menuitemradio");
-    const language = document.createElement("span");
-    language.className = "voice-language";
-    language.textContent = voiceLanguageLabel(model);
-    language.hidden = !language.textContent;
-    const name = document.createElement("span");
-    name.className = "voice-option-name";
-    name.textContent = shortVoiceModelName(model);
-    choice.append(language, name);
-    const side = document.createElement("div");
-    side.className = "voice-model-side";
-    const detail = document.createElement("span");
-    detail.className = "voice-model-state";
-    const action = document.createElement("button");
-    action.type = "button";
-    action.className = "voice-model-action";
-    action.setAttribute("role", "menuitem");
-    action.addEventListener("click", (event) => {
-      event.stopPropagation();
-      void operateVoiceModel(model.id);
-    });
-    choice.addEventListener("click", () => void selectVoice(model.id));
-    side.append(detail, action);
-    row.append(choice, side);
-    ui.voiceMenu.append(row);
-    modelRows.set(model.id, { row, choice, name, side, detail, action });
+  const groupLabels = { RU: t("m023"), UK: t("m024"), EN: t("m025") };
+  for (const group of groupVoiceModelsByLanguage(Object.values(VOICE_MODELS))) {
+    const labelText = groupLabels[group.language] ?? group.language;
+    const separator = document.createElement("div");
+    separator.className = "voice-language-separator";
+    separator.setAttribute("role", "separator");
+    separator.dataset.languageGroup = group.language;
+    separator.setAttribute("aria-label", labelText);
+    const label = document.createElement("span");
+    label.textContent = labelText;
+    separator.append(label);
+    ui.voiceMenu.append(separator);
+    for (const [index, model] of group.voices.entries()) {
+      const row = document.createElement("div");
+      row.className = "voice-model-row";
+      if (index === group.voices.length - 1) row.classList.add("voice-model-row--group-end");
+      const choice = document.createElement("button");
+      choice.type = "button";
+      choice.className = "voice-option-main";
+      choice.setAttribute("role", "menuitemradio");
+      const language = document.createElement("span");
+      language.className = "voice-language";
+      language.textContent = voiceLanguageLabel(model);
+      language.hidden = !language.textContent;
+      const name = document.createElement("span");
+      name.className = "voice-option-name";
+      name.textContent = shortVoiceModelName(model);
+      choice.append(language, name);
+      const side = document.createElement("div");
+      side.className = "voice-model-side";
+      const detail = document.createElement("span");
+      detail.className = "voice-model-state";
+      const action = document.createElement("button");
+      action.type = "button";
+      action.className = "voice-model-action";
+      action.setAttribute("role", "menuitem");
+      action.addEventListener("click", (event) => {
+        event.stopPropagation();
+        void operateVoiceModel(model.id);
+      });
+      choice.addEventListener("click", () => void selectVoice(model.id));
+      side.append(detail, action);
+      row.append(choice, side);
+      ui.voiceMenu.append(row);
+      modelRows.set(model.id, { row, choice, name, side, detail, action });
+    }
   }
 }
 
@@ -415,8 +491,8 @@ function renderVoiceMenu() {
     nodes.action.disabled = view.actionDisabled || modelOperations.has(model.id);
     nodes.action.textContent = view.actionLabel;
     nodes.action.title = view.action === "delete" && (selected || inUse)
-      ? "Сначала выберите другой голос и остановите его использование"
-      : view.action === "delete" ? `Удалить модель ${model.name}` : `Загрузить модель ${model.name}`;
+      ? t("m019")
+      : view.action === "delete" ? t("m027", {p0: voiceDisplayName(model)}) : t("m028", {p0: voiceDisplayName(model)});
   }
 }
 
@@ -425,7 +501,7 @@ async function selectVoice(voiceId) {
   const modelState = stateForVoice(voiceId);
   if (modelState.status !== "ready") {
     closePopupMenu("voice", true);
-    localActionError = "Сначала загрузите выбранную модель Piper.";
+    localActionError = uiMessage("m029");
     render();
     return;
   }
@@ -442,40 +518,56 @@ async function operateVoiceModel(voiceId) {
   if (!VOICE_MODELS[voiceId] || modelOperations.has(voiceId)) return;
   const current = stateForVoice(voiceId);
   const action = current.status === "ready" ? "MODEL_DELETE" : "MODEL_DOWNLOAD";
+  if (action === "MODEL_DOWNLOAD" && !dataConsentGranted) {
+    openDataConsent();
+    return;
+  }
   if (action === "MODEL_DELETE" && voiceId === settings.voiceId) {
-    localActionError = "Сначала выберите другую модель Piper, затем удалите эту.";
+    localActionError = uiMessage("m030");
     render();
     return;
   }
   localActionError = "";
+  invalidateModelStateRequest(voiceId);
   modelOperations.add(voiceId);
+  if (action === "MODEL_DOWNLOAD") modelDownloadsInProgress.add(voiceId);
   renderVoiceMenu();
   try {
     const result = await send(action, { voiceId });
-    if (result?.ok === false || result?.error) {
-      status.modelStates[voiceId] = result.modelState ?? { status: "error", error: result.error || "Действие не выполнено." };
+    if (result?.cancelled) {
+      status.modelStates[voiceId] = result.modelState ?? { status: "not_loaded", voiceId };
+      localActionError = "";
+    } else if (result?.consentRequired) {
+      status.modelStates[voiceId] = result.modelState ?? { status: "not_loaded", voiceId };
+      localActionError = "";
+      openDataConsent();
+    } else if (result?.ok === false || result?.error) {
+      status.modelStates[voiceId] = result.modelState ?? { status: "error", error: result.error || uiMessage("m031") };
       localActionError = action === "MODEL_DELETE"
-        ? "Не удалось удалить файлы модели. Остановите её использование и повторите попытку."
-        : userFacingModelError(result.error);
+        ? t("m032")
+        : modelErrorMessage(result.error);
     } else if (action === "MODEL_DOWNLOAD") {
       status.modelStates[voiceId] = result?.status ? result : { status: "checking", voiceId };
     } else {
       status.modelStates[voiceId] = { status: "not_loaded", voiceId };
     }
   } catch {
-    status.modelStates[voiceId] = { status: "error", error: "Не удалось выполнить действие с моделью. Повторите попытку." };
+    status.modelStates[voiceId] = { status: "error", error: uiMessage("m033") };
   } finally {
     modelOperations.delete(voiceId);
+    modelDownloadsInProgress.delete(voiceId);
+    invalidateModelStateRequest(voiceId);
     if (voiceId === settings.voiceId) status.modelState = status.modelStates[voiceId];
     render();
-    void refresh();
+    void refresh({ preserveModelStates: true });
+    void loadModelStates({ voiceIds: [voiceId], force: true });
   }
 }
 
 function formatStatsCount(value) {
   return typeof value === "number" && Number.isFinite(value) && value >= 0
-    ? Math.trunc(value).toLocaleString("ru-RU")
-    : "Ожидание данных";
+    ? Math.trunc(value).toLocaleString(getLocale())
+    : t("m034");
 }
 
 function renderStatistics(page, hasVideo) {
@@ -485,34 +577,34 @@ function renderStatistics(page, hasVideo) {
 
   const title = String(page.videoTitle || "YouTube").replace(/\s+/g, " ");
   updateMarqueeTitle(el("stats-video-title"), el("stats-title-text"), el("stats-title-copy"), el("stats-title-track"), title, String(page.videoTitle || title));
-  ui.statsSource.textContent = page.source === "file" ? "Файл" : "YouTube";
-  ui.statsSourceCueCount.textContent = page.trackFound ? formatStatsCount(page.sourceCueCount) : page.trackPending ? "Получение…" : "Нет данных";
-  ui.statsPhraseCount.textContent = page.trackFound ? formatStatsCount(page.speechPhraseCount) : page.trackPending ? "Подготовка…" : "Нет данных";
+  ui.statsSource.textContent = page.source === "file" ? t("m035") : "YouTube";
+  ui.statsSourceCueCount.textContent = page.trackFound ? formatStatsCount(page.sourceCueCount) : page.trackPending ? t("m036") : t("m037");
+  ui.statsPhraseCount.textContent = page.trackFound ? formatStatsCount(page.speechPhraseCount) : page.trackPending ? t("m038") : t("m037");
   ui.statsCompletedCount.textContent = page.trackFound ? formatStatsCount(page.completedSpeechPhraseCount) : "—";
   const voice = getVoiceModel(page.voiceId ?? settings.voiceId);
   ui.statsVoice.textContent = `Piper · ${voice.id.split("-")[1]}`;
-  ui.statsVoice.title = voice.label;
+  ui.statsVoice.title = voiceDisplayName(voice);
 
   const rate = page.playbackRate;
   ui.statsPlaybackRate.textContent = typeof rate === "number" && Number.isFinite(rate)
-    ? `${rate.toLocaleString("ru-RU", { minimumFractionDigits: 1, maximumFractionDigits: 1 })}×`
-    : "Ожидание видео";
+    ? `${rate.toLocaleString(getLocale(), { minimumFractionDigits: 1, maximumFractionDigits: 1 })}×`
+    : t("m040");
   const speechScale = page.speaking === true ? Number(page.speakingLengthScale) : Number.NaN;
   ui.statsSpeechSpeed.textContent = Number.isFinite(speechScale) && speechScale > 0
-    ? `${speechScale.toLocaleString("ru-RU", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}×`
-    : "Нет активной реплики";
+    ? `${speechScale.toLocaleString(getLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 })}×`
+    : t("m041");
   ui.statsSubtitleStatus.classList.toggle("is-error", !page.trackFound && Boolean(page.error));
   ui.statsSubtitleStatus.textContent = page.trackPending
-    ? "Получаются и обрабатываются"
+    ? t("m042")
     : page.trackFound
-      ? "Готовы"
+      ? t("m043")
       : uploadPending && page.source === "file"
-        ? "Подготавливаются"
+        ? t("m044")
         : page.error
-          ? String(page.error)
+          ? displayMessage(page.error)
           : page.source === "file"
-            ? "Файл пока не готов"
-            : "Ожидается дорожка YouTube";
+            ? t("m045")
+            : t("m046");
   ui.statsSubtitleStatus.title = ui.statsSubtitleStatus.textContent;
 }
 
@@ -554,23 +646,71 @@ function positionPopupMenu(toggle, menu) {
   menu.style.maxHeight = `${visibleHeight}px`;
 }
 
-async function loadModelStates() {
-  if (modelStateCheckPromise) return modelStateCheckPromise;
-  modelStateCheckPromise = (async () => {
-    for (const model of Object.values(VOICE_MODELS)) {
-      if (modelOperations.has(model.id)) continue;
-      try {
-        const result = await send("GET_MODEL_STATE", { voiceId: model.id });
-        if (result?.status) status.modelStates[model.id] = result;
-        else if (!status.modelStates[model.id]) status.modelStates[model.id] = { status: "not_loaded", voiceId: model.id };
-      } catch {
-        if (!status.modelStates[model.id]) status.modelStates[model.id] = { status: "error", voiceId: model.id, error: "Не удалось проверить состояние модели." };
-      }
-      if (model.id === settings.voiceId && status.modelStates[model.id]) status.modelState = status.modelStates[model.id];
-      renderModel();
+async function checkModelState(voiceId) {
+  if (!VOICE_MODELS[voiceId] || modelOperations.has(voiceId)) return;
+  const existing = modelStateCheckPromises.get(voiceId);
+  if (existing) return existing;
+  const revision = modelStateRevision(voiceId);
+  const previousState = status.modelStates?.[voiceId];
+  const promise = (async () => {
+    let nextState;
+    try {
+      const result = await withUiTimeout(
+        send("GET_MODEL_STATE", { voiceId }),
+        6500,
+        uiMessage("m047")
+      );
+      nextState = result?.status
+        ? result
+        : result?.error
+          ? { status: "error", voiceId, error: String(result.error) }
+          : { status: "not_loaded", voiceId };
+    } catch (error) {
+      nextState = previousState?.status && previousState.status !== "checking"
+        ? previousState
+        : { status: "error", voiceId, error: String(error?.message ?? uiMessage("m048")) };
     }
-  })().finally(() => { modelStateCheckPromise = null; });
-  return modelStateCheckPromise;
+    if (revision !== modelStateRevision(voiceId) || modelOperations.has(voiceId)) return;
+    invalidateModelStateRequest(voiceId);
+    status.modelStates[voiceId] = nextState;
+    if (voiceId === settings.voiceId) status.modelState = nextState;
+    renderModel();
+  })().finally(() => {
+    if (modelStateCheckPromises.get(voiceId) === promise) modelStateCheckPromises.delete(voiceId);
+  });
+  modelStateCheckPromises.set(voiceId, promise);
+  return promise;
+}
+
+async function loadModelStates({ onlyChecking = false, force = false, voiceIds = null } = {}) {
+  const selectedIds = Array.isArray(voiceIds) ? new Set(voiceIds) : null;
+  const models = Object.values(VOICE_MODELS).filter((model) => {
+    if (selectedIds && !selectedIds.has(model.id)) return false;
+    const currentStatus = status.modelStates?.[model.id]?.status;
+    return force || !onlyChecking || !currentStatus || currentStatus === "checking";
+  });
+  await Promise.all(models.map((model) => checkModelState(model.id)));
+}
+
+function applyActiveModelProgress(changes) {
+  let changed = false;
+  for (const [key, change] of Object.entries(changes ?? {})) {
+    if (!key.startsWith("modelState-")) continue;
+    const voiceId = key.slice("modelState-".length);
+    const next = change?.newValue;
+    if (!VOICE_MODELS[voiceId] || !modelDownloadsInProgress.has(voiceId) ||
+        !["downloading", "verifying"].includes(next?.status)) continue;
+    const previous = stateForVoice(voiceId);
+    if (previous.status === "verifying" && next.status === "downloading") continue;
+    const previousLoaded = Number(previous.loaded);
+    const nextLoaded = Number(next.loaded);
+    if (previous.status === next.status && Number.isFinite(previousLoaded) &&
+        Number.isFinite(nextLoaded) && nextLoaded < previousLoaded) continue;
+    status.modelStates[voiceId] = next;
+    if (voiceId === settings.voiceId) status.modelState = next;
+    changed = true;
+  }
+  if (changed) renderModel();
 }
 
 function openPopupMenu(name) {
@@ -632,6 +772,7 @@ window.addEventListener("resize", () => {
 });
 
 function render() {
+  updateDataConsentUi();
   applyAccent(document.documentElement.style, settings.accentColor);
   const page = status.state;
   const model = stateForVoice(settings.voiceId) ?? status.modelState ?? page?.modelState;
@@ -641,7 +782,7 @@ function render() {
   const trackAvailable = page?.trackFound === true && page?.trackPending !== true;
   const enabled = page?.enabled === true;
   const videoContext = String(page?.videoId ?? page?.videoTitle ?? "");
-  if (operations.setContext(videoContext)) notifications.clear();
+  if (dataConsentGranted && operations.setContext(videoContext)) notifications.clear();
   const nextExportContext = JSON.stringify([page?.videoId ?? page?.videoTitle, page?.source, page?.trackKey, page?.trackLabel, trackAvailable]);
   if (nextExportContext !== exportContext) {
     exportContext = nextExportContext;
@@ -649,27 +790,27 @@ function render() {
   }
 
   ui.toggle.setAttribute("aria-pressed", String(enabled));
-  ui.toggleLabel.textContent = enabled ? "Включена" : "Выключена";
-  ui.toggle.setAttribute("aria-label", enabled ? "Выключить озвучку" : "Включить озвучку");
+  ui.toggleLabel.textContent = enabled ? t("m049") : t("m050");
+  ui.toggle.setAttribute("aria-label", enabled ? t("m051") : t("m052"));
 
   const videoTitle = integrationUnavailable
-    ? "YouTube не подключён"
+    ? t("m053")
     : hasVideo
       ? String(page.videoTitle || "YouTube").replace(/\s+/g, " ")
-      : "Откройте youtube.com/watch";
+      : t("m054");
   updateVideoTitle(videoTitle, hasVideo ? String(page.videoTitle || "YouTube") : "");
   renderStatistics(page, hasVideo);
   setDot(ui.videoState, hasVideo);
   ui.bufferValue.textContent = hasVideo
-    ? `${page.queueCount ?? 0} из ${page.queueLimit ?? settings.bufferSize}` : "—";
+    ? t("m055", {p0: page.queueCount ?? 0, p1: page.queueLimit ?? settings.bufferSize}) : "—";
   ui.subtitleValue.textContent = integrationUnavailable
-    ? "Нет связи"
+    ? t("m056")
     : page?.trackPending
-      ? "Загрузка"
+      ? t("m057")
     : trackAvailable
-      ? `Готово: ${pluralizeCueCount(page.cueCount)}`
-      : page?.error ? "Ошибка" : "Ожидание";
-  ui.subtitleValue.title = trackAvailable ? String(page.trackLabel || "Выбранная дорожка") : "";
+      ? t("m058", {p0: pluralizeCueCount(page.cueCount)})
+      : page?.error ? t("m059") : t("m060");
+  ui.subtitleValue.title = trackAvailable ? String(page.trackLabel || t("m061")) : "";
   const languageBadge = subtitleLanguageBadge(page);
   ui.subtitleLanguage.hidden = !languageBadge;
   ui.subtitleLanguage.textContent = languageBadge?.text ?? "";
@@ -678,23 +819,24 @@ function render() {
   else ui.subtitleLanguage.removeAttribute("aria-label");
   ui.subtitleState.classList.toggle("ready", trackAvailable);
   ui.subtitleState.classList.toggle("error", !trackAvailable && Boolean(page?.error));
-  ui.exportButton.disabled = exportPending || !trackAvailable;
+  ui.exportButton.disabled = !dataConsentGranted || exportPending || !trackAvailable;
   const fileAvailable = page?.fileAvailable === true;
   const selectedFile = page?.source === "file";
+  ui.sourceYoutube.disabled = !dataConsentGranted;
   ui.sourceYoutube.setAttribute("aria-checked", String(!selectedFile));
-  ui.sourceYoutube.title = !selectedFile ? "Текущий источник — YouTube" : "Переключить на субтитры YouTube";
+  ui.sourceYoutube.title = !selectedFile ? t("m062") : t("m063");
   ui.sourceFile.setAttribute("aria-checked", String(selectedFile));
-  ui.sourceFile.disabled = !fileAvailable || uploadPending;
+  ui.sourceFile.disabled = !dataConsentGranted || !fileAvailable || uploadPending;
   ui.sourceFile.title = fileAvailable
-    ? `Использовать файл «${String(page?.fileName ?? "").slice(0, 100)}»`
-    : "Сначала загрузите файл SRT или VTT";
+    ? t("m064", {p0: String(page?.fileName ?? "").slice(0, 100)})
+    : t("m065");
   ui.uploadSubtitles.disabled = uploadPending;
-  ui.uploadSubtitles.textContent = fileAvailable ? "Заменить" : "Загрузить";
-  ui.uploadSubtitles.title = fileAvailable ? "Заменить файл субтитров" : "Загрузить файл субтитров SRT или VTT";
+  ui.uploadSubtitles.textContent = fileAvailable ? t("m066") : t("h046");
+  ui.uploadSubtitles.title = fileAvailable ? t("m068") : t("m069");
   const fileName = String(page?.fileName ?? "");
-  ui.sourceFileLabel.textContent = fileAvailable ? truncateSubtitleFilename(fileName) : "Файл не выбран (SRT, VTT)";
+  ui.sourceFileLabel.textContent = fileAvailable ? truncateSubtitleFilename(fileName) : t("m070");
   ui.sourceFileLabel.title = fileAvailable ? fileName : "";
-  const activeSourceLabel = selectedFile ? fileName : "YouTube · Автоопределение";
+  const activeSourceLabel = selectedFile ? fileName : t("m071");
   const sourceName = splitSubtitleFilename(selectedFile ? fileName : activeSourceLabel);
   ui.sourceLabel.textContent = sourceName.name;
   ui.sourceExtension.textContent = sourceName.extension;
@@ -704,40 +846,64 @@ function render() {
   ui.sourceLabel.title = activeSourceLabel;
   ui.exportSourceLabel.textContent = activeSourceLabel;
   ui.exportSourceLabel.title = activeSourceLabel;
-  ui.exportButton.setAttribute("aria-label", selectedFile ? `Экспорт субтитров из файла ${fileName}` : "Экспорт субтитров YouTube");
+  ui.exportButton.setAttribute("aria-label", selectedFile ? t("m072", {p0: fileName}) : t("m073"));
 
   renderStatusMessage(page, model);
 
-  ui.toggle.disabled = actionPending;
+  ui.toggle.disabled = !dataConsentGranted || actionPending;
   ui.voiceMenuToggle.disabled = voicePreviewPending;
-  ui.voicePreview.disabled = voicePreviewPending || !modelReady;
+  ui.voicePreview.disabled = !dataConsentGranted || voicePreviewPending || !modelReady;
   ui.voicePreview.setAttribute("aria-busy", String(voicePreviewPending));
   ui.voicePreview.setAttribute("aria-label", voicePreviewPending
-    ? "Воспроизводится проверочная фраза"
-    : "Прослушать выбранный голос");
+    ? t("m074")
+    : t("m075"));
   ui.voicePreview.title = voicePreviewPending
-    ? "Сейчас звучит проверочная фраза"
+    ? t("m076")
     : modelReady
-      ? "Прослушать выбранный голос"
-      : "Сначала загрузите модель выбранного голоса";
+      ? t("m075")
+      : t("m078");
   renderDuckLevel();
   renderSpeechVolume();
   renderExportFormat();
   renderModel();
 }
 
-async function refresh() {
+async function refresh({ preserveModelStates = false } = {}) {
+  const requestId = ++statusRefreshSequence;
+  const revisionsAtRequest = new Map(Object.keys(VOICE_MODELS).map((voiceId) => [voiceId, modelStateRevision(voiceId)]));
+  let response;
   try {
-    const response = await send("GET_STATUS");
-    status = {
-      state: response?.state ?? null,
-      modelState: response?.modelState ?? response?.state?.modelState ?? { status: "not_loaded", percent: 0 },
-      modelStates: response?.modelStates ?? {}
-    };
+    response = await send("GET_STATUS");
   } catch {
-    status = { state: null, modelState: { status: "not_loaded", percent: 0 }, modelStates: {} };
+    response = null;
   }
+  if (requestId !== statusRefreshSequence) return;
+  const incomingStates = response?.modelStates ?? {};
+  const mergedStates = {};
+  for (const voiceId of Object.keys(VOICE_MODELS)) {
+    const current = status.modelStates?.[voiceId];
+    const incoming = incomingStates[voiceId];
+    const changedWhileRefreshing = modelStateRevision(voiceId) !== revisionsAtRequest.get(voiceId);
+    if (modelOperations.has(voiceId) || changedWhileRefreshing || preserveModelStates) {
+      if (current) mergedStates[voiceId] = current;
+    } else if (incoming?.status === "checking" && current?.status && current.status !== "checking") {
+      mergedStates[voiceId] = current;
+    } else if (incoming?.status) {
+      mergedStates[voiceId] = incoming;
+    } else if (current) {
+      mergedStates[voiceId] = current;
+    } else {
+      mergedStates[voiceId] = { status: "checking", voiceId };
+    }
+  }
+  const selectedModel = mergedStates[settings.voiceId] ?? response?.modelState ?? response?.state?.modelState ?? { status: "not_loaded", percent: 0 };
+  status = {
+    state: response?.state ?? null,
+    modelState: selectedModel,
+    modelStates: mergedStates
+  };
   render();
+  if (!preserveModelStates) void loadModelStates({ onlyChecking: true });
 }
 
 async function persistSettings() {
@@ -769,11 +935,12 @@ async function persistSettings() {
 ui.statusDetailsToggle.addEventListener("click", () => {
   statusDetailsExpanded = ui.statusDetailsToggle.getAttribute("aria-expanded") !== "true";
   ui.statusDetailsToggle.setAttribute("aria-expanded", String(statusDetailsExpanded));
-  ui.statusDetailsToggle.textContent = statusDetailsExpanded ? "Свернуть" : "Подробнее";
+  ui.statusDetailsToggle.textContent = statusDetailsExpanded ? t("m079") : t("m007");
   ui.statusDetails.hidden = !statusDetailsExpanded;
 });
 
 ui.toggle.addEventListener("click", async () => {
+  if (!dataConsentGranted) { openDataConsent(); return; }
   if (actionPending) return;
   actionPending = true;
   render();
@@ -783,13 +950,14 @@ ui.toggle.addEventListener("click", async () => {
     if (result?.state) status.state = result.state;
     if (result?.error) status.state = { ...(status.state ?? {}), error: result.error };
   } catch {
-    status.state = { ...(status.state ?? {}), error: "Не удалось связаться со вкладкой. Откройте видео YouTube." };
+    status.state = { ...(status.state ?? {}), error: uiMessage("m081") };
   }
   actionPending = false;
   await refresh();
 });
 
 ui.voicePreview.addEventListener("click", async () => {
+  if (!dataConsentGranted) { openDataConsent(); return; }
   if (voicePreviewPending) return;
   voicePreviewPending = true;
   voicePreviewToken = globalThis.crypto?.randomUUID?.() ?? `preview-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -802,10 +970,10 @@ ui.voicePreview.addEventListener("click", async () => {
       voiceId: settings.voiceId,
       speechVolume: settings.speechVolume
     });
-    if (!response?.ok) throw new Error(response?.error || "Не удалось воспроизвести проверочную фразу.");
+    if (!response?.ok) throw new Error(response?.error || uiMessage("m082"));
   } catch (error) {
     if (voicePreviewToken === token) {
-      localActionError = String(error?.message ?? "Не удалось воспроизвести выбранный голос.");
+      localActionError = String(error?.message ?? uiMessage("m083"));
     }
   } finally {
     if (voicePreviewToken === token) {
@@ -826,13 +994,14 @@ window.addEventListener("pagehide", () => {
 });
 
 ui.exportButton.addEventListener("click", () => {
+  if (!dataConsentGranted) { openDataConsent(); return; }
   if (exportPending || status.state?.trackFound !== true) return;
   closePopupMenu();
   ui.exportDialogError.hidden = true;
   ui.exportDialogError.textContent = "";
   ui.exportSourceLabel.textContent = status.state?.source === "file"
-    ? String(status.state?.fileName || "Файл субтитров")
-    : "YouTube · Автоопределение";
+    ? String(status.state?.fileName || t("m084"))
+    : t("m071");
   ui.exportSourceLabel.title = ui.exportSourceLabel.textContent;
   ui.exportSourceIcon.querySelector("use")?.setAttribute("href", status.state?.source === "file" ? "#i-file" : "#i-video");
   syncExportNormalization();
@@ -854,7 +1023,7 @@ ui.exportDownload.addEventListener("click", async () => {
   ui.exportDialogError.hidden = true;
   ui.exportDialogError.textContent = "";
   ui.exportDownload.disabled = true;
-  ui.exportDownload.textContent = "Подготавливаем файл…";
+  ui.exportDownload.textContent = t("m086");
   render();
   try {
     const format = ui.exportFormat.value;
@@ -865,7 +1034,7 @@ ui.exportDownload.addEventListener("click", async () => {
       normalize: ui.exportNormalize.checked && !ui.exportOriginalCues.checked
     });
     if (!operations.valid(operation) || attemptId !== exportAttemptId || !ui.exportDialog.open) return;
-    if (!response?.ok) throw new Error(response?.error || "Не удалось получить выбранную дорожку.");
+    if (!response?.ok) throw new Error(response?.error || uiMessage("m087"));
     const file = serializeSubtitles({ ...response, format, includeTimestamps: ui.timestamps.checked });
     const url = URL.createObjectURL(new Blob([file.content], { type: file.mime }));
     const anchor = document.createElement("a");
@@ -876,32 +1045,38 @@ ui.exportDownload.addEventListener("click", async () => {
     anchor.remove();
     setTimeout(() => URL.revokeObjectURL(url), 60_000);
     ui.exportDialog.close();
-    notify("normal", "Скачивание субтитров начато.", anchor.download);
+    notify("normal", uiMessage("m088"), anchor.download);
   } catch (error) {
     if (operations.valid(operation) && attemptId === exportAttemptId && ui.exportDialog.open) {
-      ui.exportDialogError.textContent = String(error?.message ?? "Не удалось скачать субтитры.");
+      ui.exportDialogError.dataset.message = String(error?.message ?? uiMessage("m089"));
+      ui.exportDialogError.textContent = displayMessage(ui.exportDialogError.dataset.message);
       ui.exportDialogError.hidden = false;
     }
   } finally {
     exportPending = false;
     ui.exportDownload.disabled = false;
-    ui.exportDownload.innerHTML = '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-download"></use></svg>Скачать субтитры';
+    ui.exportDownload.innerHTML = '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-download"></use></svg>';
+    const label = document.createElement("span");
+    label.dataset.i18n = "h107";
+    label.textContent = t("h107");
+    ui.exportDownload.append(label);
     render();
   }
 });
 
 async function changeSource(source) {
+  if (!dataConsentGranted) { openDataConsent(); return; }
   closePopupMenu("source", true);
   if (status.state?.source === source || (source === "file" && !status.state?.fileAvailable)) return;
   const operation = operations.begin();
   try {
     const response = await send("SELECT_SUBTITLE_SOURCE", { source });
     if (!operations.valid(operation)) return;
-    if (!response?.ok) throw new Error(response?.error || "Не удалось переключить источник субтитров.");
+    if (!response?.ok) throw new Error(response?.error || uiMessage("m091"));
     status.state = response.state ?? status.state;
-    notify("normal", source === "file" ? "Выбраны субтитры из файла." : "Выбраны субтитры YouTube.");
+    notify("normal", source === "file" ? uiMessage("m092") : uiMessage("m093"));
   } catch (error) {
-    if (operations.valid(operation)) notify("error", "Не удалось переключить источник субтитров.", String(error?.message ?? error));
+    if (operations.valid(operation)) notify("error", uiMessage("m091"), String(error?.message ?? error));
   }
   render();
 }
@@ -910,6 +1085,7 @@ ui.sourceFile.addEventListener("click", () => void changeSource("file"));
 
 ui.uploadSubtitles.addEventListener("click", () => {
   if (uploadPending) return;
+  if (!dataConsentGranted) { openDataConsent({ resumeFilePicker: true }); return; }
   uploadVideoId = String(status.state?.videoId ?? "");
   closePopupMenu("source", true);
   ui.subtitleFileInput.click();
@@ -918,19 +1094,36 @@ ui.uploadSubtitles.addEventListener("click", () => {
 ui.subtitleFileInput.addEventListener("change", async () => {
   const file = ui.subtitleFileInput.files?.[0];
   if (!file) return;
+  try { await consentWritePromise; } catch { /* Consent storage failure is shown in its dialog. */ }
+  if (!dataConsentGranted) {
+    ui.subtitleFileInput.value = "";
+    notify("warning", SUBTITLE_DATA_CONSENT_MESSAGE);
+    render();
+    return;
+  }
+  if (!uploadVideoId) {
+    await refresh();
+    uploadVideoId = String(status.state?.videoId ?? "");
+  }
+  if (!dataConsentGranted || !uploadVideoId) {
+    ui.subtitleFileInput.value = "";
+    notify("error", uiMessage("m095"));
+    render();
+    return;
+  }
   uploadPending = true;
   const operation = operations.begin();
-  notify("processing", "Проверяем файл субтитров…");
+  notify("processing", uiMessage("m096"));
   render();
   let safeError = "";
   let stage = "read";
   try {
     if (!/\.(srt|vtt)$/i.test(file.name)) {
-      safeError = "Поддерживаются только файлы SRT и VTT.";
+      safeError = uiMessage("m097");
       return;
     }
     if (file.size > 5_000_000) {
-      safeError = "Файл слишком большой. Максимальный размер — 5 МБ.";
+      safeError = uiMessage("m098");
       return;
     }
     const text = await file.text();
@@ -944,12 +1137,12 @@ ui.subtitleFileInput.addEventListener("change", async () => {
     });
     if (!operations.valid(operation)) return;
     if (!response?.ok) {
-      safeError = response?.error || "Не удалось загрузить файл субтитров.";
+      safeError = response?.error || uiMessage("m099");
       return;
     }
     status.state = response.state ?? status.state;
     stage = "display";
-    notify("success", "Файл субтитров загружен.", file.name);
+    notify("success", uiMessage("m100"), file.name);
   } catch (error) {
     console.error("SubVo: subtitle upload failed at " + stage, error);
     if (stage === "display") {
@@ -957,14 +1150,14 @@ ui.subtitleFileInput.addEventListener("change", async () => {
       notifications.clear();
     } else {
       safeError = stage === "read"
-        ? "Не удалось прочитать файл субтитров. Попробуйте выбрать файл ещё раз."
-        : "Не удалось передать файл расширению. Проверьте подключение к YouTube.";
+        ? t("m101")
+        : t("m102");
     }
   } finally {
     uploadPending = false;
     uploadVideoId = "";
     ui.subtitleFileInput.value = "";
-    if (operations.valid(operation) && safeError) notify("error", "Не удалось загрузить файл субтитров.", safeError);
+    if (operations.valid(operation) && safeError) notify("error", uiMessage("m099"), safeError);
     else if (operations.valid(operation) && notifications.current?.kind === "processing") notifications.clear();
     render();
   }
@@ -985,13 +1178,13 @@ ui.speechVolume.addEventListener("change", () => void persistSettings());
 for (const [id, [label, color]] of Object.entries(ACCENT_THEMES)) {
   const swatch = document.createElement("label");
   swatch.className = "accent-swatch";
-  swatch.title = label;
+  swatch.title = t(`accent.${id}`);
   const input = document.createElement("input");
   input.className = "accent-radio";
   input.type = "radio";
   input.name = "accent-color";
   input.value = id;
-  input.setAttribute("aria-label", label);
+  input.setAttribute("aria-label", t(`accent.${id}`));
   const dot = document.createElement("span");
   dot.className = "accent-dot";
   dot.style.setProperty("--swatch-color", color);
@@ -1007,7 +1200,7 @@ for (const [id, [label, color]] of Object.entries(ACCENT_THEMES)) {
 }
 function syncNewSettings() {
   ui.minimumVideoRate.value = String(settings.minimumVideoRate);
-  el("accent-color-name").textContent = ACCENT_THEMES[settings.accentColor]?.[0] ?? ACCENT_THEMES.purple[0];
+  el("accent-color-name").textContent = t(`accent.${settings.accentColor}`);
   for (const radio of ui.accentColor.querySelectorAll('input[name="accent-color"]')) {
     radio.checked = radio.value === settings.accentColor;
   }
@@ -1018,7 +1211,7 @@ function syncNewSettings() {
   ui.rememberSubtitles.checked = subtitleStorageSupported === true && settings.rememberSubtitles;
   ui.rememberSubtitles.disabled = subtitleStorageSupported !== true;
   el("remember-subtitles-row").title = subtitleStorageSupported === false
-    ? "Текущий браузер не поддерживает сохранение субтитров" : "";
+    ? t("m104") : "";
 }
 ui.dismissError.addEventListener("click", () => { if (notifications.current?.kind === "error") notifications.dismiss(); else errorDismissal.dismiss(); render(); });
 ui.aboutOpen.addEventListener("click", () => {
@@ -1033,11 +1226,60 @@ ui.aboutDialog.addEventListener("cancel", (event) => {
   event.preventDefault();
   closeAboutDialog();
 });
+ui.dataConsentCheckbox.addEventListener("change", () => {
+  ui.dataConsentContinue.disabled = !ui.dataConsentCheckbox.checked;
+});
+ui.dataConsentClose.addEventListener("click", dismissDataConsent);
+ui.dataConsentDialog.addEventListener("cancel", (event) => {
+  event.preventDefault();
+  dismissDataConsent();
+});
+ui.dataConsentRefuse.addEventListener("click", dismissDataConsent);
+ui.dataConsentOpen.addEventListener("click", () => openDataConsent());
+ui.dataConsentContinue.addEventListener("click", () => {
+  if (!ui.dataConsentCheckbox.checked || dataConsentGranted) return;
+  const resumeFilePicker = pendingConsentFilePicker;
+  pendingConsentFilePicker = false;
+  ui.dataConsentContinue.disabled = true;
+  consentWritePromise = chrome.storage.local.set({
+    [SUBTITLE_DATA_CONSENT_KEY]: {
+      version: SUBTITLE_DATA_CONSENT_VERSION,
+      acceptedAt: Date.now()
+    }
+  }).then(() => {
+    dataConsentGranted = true;
+    ui.dataConsentDialog.close();
+    updateDataConsentUi();
+    void refresh();
+  }).catch((error) => {
+    ui.dataConsentError.dataset.message = uiMessage("m105");
+    ui.dataConsentError.textContent = t("m105");
+    ui.dataConsentError.hidden = false;
+    ui.dataConsentContinue.disabled = !ui.dataConsentCheckbox.checked;
+    throw error;
+  });
+  // Open in the same user gesture; a selected file is not read until the write resolves.
+  if (resumeFilePicker) ui.subtitleFileInput.click();
+  void consentWritePromise.catch(() => {});
+});
+ui.dataConsentRevoke.addEventListener("click", async () => {
+  if (!dataConsentGranted || !confirm(t("m106"))) return;
+  try {
+    await chrome.storage.local.remove(SUBTITLE_DATA_CONSENT_KEY);
+    dataConsentGranted = false;
+    status = { state: null, modelState: { status: "not_loaded", percent: 0 }, modelStates: {} };
+    operations.invalidate();
+    notifications.clear();
+    render();
+  } catch {
+    notify("error", uiMessage("m107"), uiMessage("m108"));
+  }
+});
 const openTelegram = () => void chrome.tabs.create({ url: TELEGRAM_URL });
 el("telegram").addEventListener("click", openTelegram);
 ui.aboutTelegram.addEventListener("click", openTelegram);
 el("reset-settings").addEventListener("click", async () => {
-  if (!confirm("Сбросить настройки к значениям по умолчанию?")) return;
+  if (!confirm(t("m109"))) return;
   settings = normalizeSettings();
   await chrome.storage.local.set({ settings });
   try { await send("SETTINGS", { settings }); } catch { /* Stored for the next connected tab. */ }
@@ -1046,7 +1288,19 @@ el("reset-settings").addEventListener("click", async () => {
 window.addEventListener("pagehide", () => notifications.clear());
 
 chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && changes[SUBTITLE_DATA_CONSENT_KEY]) {
+    dataConsentGranted = hasSubtitleDataConsent(changes[SUBTITLE_DATA_CONSENT_KEY].newValue);
+    if (!dataConsentGranted) {
+      operations.invalidate();
+      notifications.clear();
+      if (ui.exportDialog.open) ui.exportDialog.close();
+      if (ui.dataConsentDialog.open) ui.dataConsentDialog.close();
+    }
+    updateDataConsentUi();
+    render();
+  }
   if (area === statusStorageArea && (changes.modelState || Object.keys(changes).some((key) => key.startsWith("modelState-") || key.startsWith("tabState-")))) {
+    applyActiveModelProgress(changes);
     void refresh();
   }
   if (area === "local" && changes.settings?.newValue) {
@@ -1063,7 +1317,35 @@ chrome.storage.onChanged.addListener((changes, area) => {
   }
 });
 
-void chrome.storage.local.get(["settings", "subtitleExportFormat"]).then(async ({ settings: stored, subtitleExportFormat }) => {
+function applyUiLanguage() {
+  localizeDom(document);
+  for (const id of ["about-privacy", "data-consent-privacy"]) el(id).href = chrome.runtime.getURL(privacyDocument());
+  for (const option of ui.buffer.querySelectorAll("option")) option.textContent = countLabel("phrase", option.value);
+  for (const option of ui.lagWarningThreshold.querySelectorAll("option")) option.textContent = countLabel("second", option.value);
+  for (const option of ui.minimumVideoRate.querySelectorAll("option")) option.textContent = formatNumber(Number(option.value), { minimumFractionDigits: 1 }) + "×";
+  for (const radio of ui.accentColor.querySelectorAll("input")) {
+    const label = t(`accent.${radio.value}`);
+    radio.setAttribute("aria-label", label);
+    radio.closest("label").title = label;
+  }
+  const groupKeys = { RU: "m023", UK: "m024", EN: "m025" };
+  for (const separator of ui.voiceMenu.querySelectorAll("[data-language-group]")) {
+    const label = t(groupKeys[separator.dataset.languageGroup]);
+    separator.setAttribute("aria-label", label); separator.firstChild.textContent = label;
+  }
+  if (ui.exportDialogError.dataset.message) ui.exportDialogError.textContent = displayMessage(ui.exportDialogError.dataset.message);
+  if (ui.dataConsentError.dataset.message) ui.dataConsentError.textContent = displayMessage(ui.dataConsentError.dataset.message);
+  if (exportPending) ui.exportDownload.textContent = t("m086");
+  statusMessageId = "";
+  syncNewSettings();
+  render();
+}
+const languageReady = installLanguageSwitcher({ document, chrome, onChange: applyUiLanguage,
+  onError: text => notify("error", text) });
+
+void chrome.storage.local.get(["settings", "subtitleExportFormat", SUBTITLE_DATA_CONSENT_KEY]).then(async ({ settings: stored, subtitleExportFormat, [SUBTITLE_DATA_CONSENT_KEY]: consent }) => {
+  await languageReady;
+  dataConsentGranted = hasSubtitleDataConsent(consent);
   settings = normalizeSettings({ ...DEFAULT_SETTINGS, ...(stored ?? {}) });
   if (JSON.stringify(stored) !== JSON.stringify(settings)) {
     await chrome.storage.local.set({ settings });
@@ -1084,6 +1366,15 @@ void chrome.storage.local.get(["settings", "subtitleExportFormat"]).then(async (
   ui.speechVolume.value = String(settings.speechVolume);
   ui.duckValue.value = settings.duckLevel + "%";
   void refresh();
+  if (!dataConsentGranted) openDataConsent();
+  else {
+    updateDataConsentUi();
+    if (pendingConsentFilePicker) {
+      pendingConsentFilePicker = false;
+      if (ui.dataConsentDialog.open) ui.dataConsentDialog.close();
+      ui.subtitleFileInput.click();
+    }
+  }
 });
 void send("SUBTITLE_SESSION_SUPPORT").then(response => {
   subtitleStorageSupported = response?.supported === true;

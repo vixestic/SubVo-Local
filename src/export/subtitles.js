@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Additional terms: see LICENSES/SUBVO-ADDITIONAL-TERMS.md in the project root.
  */
+import { message as uiMessage, messageKey } from "../shared/ui-message.js";
 const FORMATS = Object.freeze({
   txt: { extension: "txt", mime: "text/plain;charset=utf-8" },
   json: { extension: "json", mime: "application/json;charset=utf-8" },
@@ -34,7 +35,7 @@ export function getSubtitleFormat(format) {
 
 export function makeSubtitleFilename(videoTitle, trackLabel, format) {
   const descriptor = getSubtitleFormat(format);
-  if (!descriptor) throw new Error("Выберите формат TXT, JSON, SRT или WebVTT.");
+  if (!descriptor) throw new Error(uiMessage("m329"));
   const clean = (value) => String(value ?? "")
     .replace(/[\u0000-\u001f<>:"/\\|?*]/g, " ")
     .replace(/\s+/g, " ")
@@ -48,9 +49,9 @@ export function makeSubtitleFilename(videoTitle, trackLabel, format) {
 export function serializeSubtitles({ format, videoTitle = "", trackLabel = "", cues = [], includeTimestamps } = {}) {
   const selectedFormat = String(format ?? "").toLowerCase();
   const descriptor = getSubtitleFormat(selectedFormat);
-  if (!descriptor) throw new Error("Выберите формат TXT, JSON, SRT или WebVTT.");
+  if (!descriptor) throw new Error(uiMessage("m329"));
   const cleanCues = Array.isArray(cues) ? cues.map(safeCue).filter(Boolean) : [];
-  if (!cleanCues.length) throw new Error("В выбранной дорожке пока нет фраз для скачивания.");
+  if (!cleanCues.length) throw new Error(uiMessage("m189"));
   const requiredTimestamps = selectedFormat === "srt" || selectedFormat === "vtt";
   const withTimestamps = requiredTimestamps || (includeTimestamps === undefined
     ? selectedFormat === "json"

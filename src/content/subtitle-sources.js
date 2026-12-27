@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Additional terms: see LICENSES/SUBVO-ADDITIONAL-TERMS.md in the project root.
  */
+import { message as uiMessage } from "../shared/ui-message.js";
 export class SubtitleSources {
   constructor() {
     this.active = "youtube";
@@ -17,9 +18,9 @@ export class SubtitleSources {
   }
 
   validate(source, videoId) {
-    if (source !== "youtube" && source !== "file") return { ok: false, error: "Неизвестный источник субтитров." };
+    if (source !== "youtube" && source !== "file") return { ok: false, error: uiMessage("source.unknown") };
     if (source === "file" && (!this.file || this.file.videoId !== videoId)) {
-      return { ok: false, error: "Сначала загрузите файл SRT или VTT." };
+      return { ok: false, error: uiMessage("source.fileRequired") };
     }
     return { ok: true };
   }
@@ -28,7 +29,7 @@ export class SubtitleSources {
     if (!track || typeof track.videoId !== "string" || !track.videoId ||
       typeof track.filename !== "string" || !track.filename ||
       !Array.isArray(track.phrases) || !track.phrases.length) {
-      throw new Error("Нельзя заменить файл: его субтитры не прошли проверку.");
+      throw new Error(uiMessage("source.invalidFile"));
     }
     this.file = track;
   }

@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Additional terms: see LICENSES/SUBVO-ADDITIONAL-TERMS.md in the project root.
  */
+import { message as uiMessage, messageKey } from "../shared/ui-message.js";
 const ENTITY_RE = /&(?:amp|lt|gt|quot|apos|nbsp|#39|#x[0-9a-f]{1,6}|#[0-9]{1,7});/gi;
 const TIME_RE = /^(?:(\d{1,2}):)?(\d{1,2}):(\d{2})[,.](\d{1,3})$/;
 const MAX_LINE = 8_000;
@@ -99,7 +100,7 @@ function makeCue(start, end, text, extra = {}, { retainSourceText = false } = {}
 
 function parseJson3(payload, options) {
   const data = typeof payload === "string" ? JSON.parse(payload) : payload;
-  if (!data || !Array.isArray(data.events)) throw new Error("JSON3 captions do not contain events");
+  if (!data || !Array.isArray(data.events)) throw new Error(uiMessage("captions.invalidJSON"));
   const cues = [];
   for (const event of data.events.slice(0, 30_000)) {
     const start = Number(event?.tStartMs) / 1000;
@@ -223,7 +224,7 @@ function parseXml(payload, options) {
     ...source.matchAll(/<(p|text)\b([^>]*)>([\s\S]*?)<\/\1\s*>/gi)
   ];
   if (!cuesMatch.length && !/<(?:timedtext|transcript|tt)\b/i.test(source)) {
-    throw new Error("Malformed timed-text XML");
+    throw new Error(uiMessage("captions.invalidXML"));
   }
   const cues = [];
   for (const [, tag, attributeText, inner] of cuesMatch.slice(0, 30_000)) {
@@ -287,12 +288,12 @@ export function parseCaptions(input, format = "", options = {}) {
       : new TextDecoder().decode(input instanceof ArrayBuffer ? input : input.buffer);
   const trimmed = text.trim();
   if (/^\uFEFF?\s*(?:<!doctype\s+html\b|<html\b)/i.test(text)) {
-    throw new Error("YouTube вернул HTML-страницу ошибки вместо данных субтитров.");
+    throw new Error(uiMessage("m326"));
   }
   if (!trimmed) return [];
   const normalizedFormat = String(format ?? "").trim().toLowerCase();
   if (normalizedFormat && !SUPPORTED_FORMATS.has(normalizedFormat)) {
-    throw new Error("Формат ответа YouTube с субтитрами не поддерживается.");
+    throw new Error(uiMessage("m241"));
   }
   let cues;
   if (normalizedFormat === "json3" || trimmed.startsWith("{")) {
@@ -307,7 +308,7 @@ export function parseCaptions(input, format = "", options = {}) {
   } else if (/^\s*</.test(trimmed)) {
     cues = parseXml(trimmed, options);
   } else {
-    throw new Error("Формат субтитров YouTube не поддерживается");
+    throw new Error(uiMessage("m328"));
   }
   return dedupeAndSort(cues, options);
 }

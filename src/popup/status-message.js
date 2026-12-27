@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Additional terms: see LICENSES/SUBVO-ADDITIONAL-TERMS.md in the project root.
  */
+import { t, message, displayMessage, formatNumber, countLabel, getLocale, messageKey, voiceDisplayName } from "../shared/i18n.js";
 function result(id, kind, text, details = "") {
   const fullText = String(text ?? "").trim();
   return {
@@ -22,58 +23,66 @@ export function chooseStatusMessage({
   voicePreviewPending = false,
   selectedVoiceId = ""
 } = {}) {
-  if (localActionError) return result("action-error", "error", localActionError);
+  if (localActionError) return result("action-error", "error", displayMessage(localActionError), localActionError);
 
   if (page?.integrationStatus === "outdated") {
-    return result("reload-required", "action", "Перезагрузите вкладку YouTube, чтобы применить обновление.", page.error);
+    return result("reload-required", "action", t("m126"), page.error);
   }
   if (page?.integrationStatus === "unavailable") {
     const details = String(page.error ?? "");
-    if (/не является youtube|откройте.*youtube/i.test(details)) {
-      return result("open-youtube", "action", "Откройте страницу видео YouTube.", details);
+    if (messageKey(details) === "m157") {
+      return result("open-youtube", "action", t("m127"), details);
     }
-    return result("connect-youtube", "action", "Не удалось подключиться к YouTube. Перезагрузите вкладку.", details);
+    return result("connect-youtube", "action", t("m128"), details);
   }
-  if (page?.error) return result("page-error", "error", page.error);
-  if (page?.voiceRestoring) return result("voice-restoring", "processing", "Восстанавливаем озвучку этого видео…");
+  if (page?.error) return result("page-error", "error", displayMessage(page.error), page.error);
+  if (page?.voiceRestoring) return result("voice-restoring", "processing", t("m129"));
 
   const modelRelevant = !model?.voiceId || !selectedVoiceId || model.voiceId === selectedVoiceId;
   if (modelRelevant && model?.status === "error") {
-    return result("model-error", "error", "Не удалось подготовить голос Piper. Повторите загрузку модели.", model.error);
+    return result("model-error", "error", t("m130"), model.error);
   }
 
   if (notification) return notification;
-  if (page?.subtitleStorageNotice) return result("subtitle-storage", "warning", page.subtitleStorageNotice);
+  if (page?.consentRequired === true) {
+    return result("consent-required", "warning", t("m131"));
+  }
+  if (page?.subtitleStorageNotice) return result("subtitle-storage", "warning", displayMessage(page.subtitleStorageNotice));
 
   if (localActionStatus) return result("local-action", "processing", localActionStatus);
-  if (!page) return result("connecting", "processing", "Подключаемся к текущей вкладке…");
-  if (page.videoFound !== true) return result("open-video", "action", "Откройте видео YouTube, чтобы начать.");
+  if (!page) return result("connecting", "processing", t("m132"));
+  if (page.videoFound !== true) return result("open-video", "action", t("m133"));
 
   const trackAvailable = page.trackFound === true && page.trackPending !== true;
   if (!trackAvailable && page.trackPending !== true) {
+    if (page.source === "youtube" && page.reloadYouTubeRequired === true &&
+        page.bridgeReady === true && page.subtitlesVisible === true && page.trackFound !== true &&
+        page.trackPending !== true && !page.error) {
+      return { ...result("reload-youtube-track", "action", t("m134")), action: "reload-youtube" };
+    }
     if (page.source === "youtube" && page.subtitleSourceNeedsCaptions) {
-      return result("enable-youtube-captions", "action", "Включите субтитры в плеере YouTube и дождитесь загрузки дорожки.");
+      return result("enable-youtube-captions", "action", t("m135"));
     }
     return page.source === "file"
-      ? result("file-required", "action", "Загрузите и выберите файл субтитров для этого видео.")
-      : result("track-required", "action", "Выберите дорожку YouTube и дождитесь загрузки её данных.");
+      ? result("file-required", "action", t("m136"))
+      : result("track-required", "action", t("m137"));
   }
 
   const modelStatus = modelRelevant ? model?.status : "checking";
   const modelReady = modelStatus === "ready";
   if (!modelReady && !["downloading", "checking", "verifying"].includes(modelStatus)) {
-    return result("model-required", "action", "Загрузите локальную модель Piper, чтобы начать озвучку.");
+    return result("model-required", "action", t("m138"));
   }
 
-  if (page.trackPending) return result("track-loading", "processing", "Получаем данные выбранной дорожки…");
-  if (voicePreviewPending) return result("voice-preview", "processing", "Воспроизводится проверочная фраза.");
-  if (modelStatus === "downloading") return result("model-downloading", "processing", "Загружаем голос Piper…");
-  if (["checking", "verifying"].includes(modelStatus)) return result("model-checking", "processing", "Проверяем готовность голоса Piper…");
-  if (page.enabled && page.userPaused) return result("video-paused", "processing", "Видео на паузе. Озвучка продолжится после нажатия Play.");
-  if (page.enabled && page.pausedForBuffer) return result("buffer-wait", "processing", "Готовим ближайшие фразы для озвучки…");
-  if (page.enabled && page.scheduleWarning === true) return result("speech-lag", "warning", "Озвучка отстаёт от видео.");
-  if (page.enabled) return result("speech-working", "normal", "Озвучка работает.");
-  return result("ready", "normal", "Субтитры готовы. Включите озвучку, когда будете готовы.");
+  if (page.trackPending) return result("track-loading", "processing", t("m139"));
+  if (voicePreviewPending) return result("voice-preview", "processing", t("m140"));
+  if (modelStatus === "downloading") return result("model-downloading", "processing", t("m141"));
+  if (["checking", "verifying"].includes(modelStatus)) return result("model-checking", "processing", t("m142"));
+  if (page.enabled && page.userPaused) return result("video-paused", "processing", t("m143"));
+  if (page.enabled && page.pausedForBuffer) return result("buffer-wait", "processing", t("m144"));
+  if (page.enabled && page.scheduleWarning === true) return result("speech-lag", "warning", t("m145"));
+  if (page.enabled) return result("speech-working", "normal", t("m146"));
+  return result("ready", "normal", t("m147"));
 }
 
 // Dismissal belongs only to this presentation; it never changes the audio session.

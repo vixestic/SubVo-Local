@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Additional terms: see LICENSES/SUBVO-ADDITIONAL-TERMS.md in the project root.
  */
+import { getLocale } from "./i18n.js";
 // YouTube uses BCP 47 tags. Keep the full tag in state and shorten only for display.
 function languageTag(value) {
   if (typeof value !== "string" || !value || value.length > 35) return "";
@@ -31,10 +32,10 @@ export function subtitleLanguageBadge(page) {
   // Retain script distinctions when a translation uses the same language.
   const showScript = to && from.language === to.language && from.script !== to.script;
   const short = locale => (showScript && locale.script ? `${locale.language}-${locale.script}` : locale.language).toUpperCase();
-  const names = new Intl.DisplayNames(["ru"], { type: "language" });
+  const names = new Intl.DisplayNames([getLocale()], { type: "language" });
   const name = locale => {
     const value = names.of(locale.baseName) || locale.baseName;
-    return value.charAt(0).toLocaleUpperCase("ru") + value.slice(1);
+    return value.charAt(0).toLocaleUpperCase(getLocale()) + value.slice(1);
   };
   return {
     text: to ? `${short(from)} > ${short(to)}` : short(from),

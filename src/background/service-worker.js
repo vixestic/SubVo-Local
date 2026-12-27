@@ -3,10 +3,12 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Additional terms: see LICENSES/SUBVO-ADDITIONAL-TERMS.md in the project root.
  */
+import { message as uiMessage, messageKey } from "../shared/ui-message.js";
 import { DEFAULT_VOICE_ID, MESSAGE, VOICE_MODELS, normalizeSettings } from "../shared/protocol.js";
 import { getContentScriptReadiness } from "../shared/content-script-readiness.js";
 import { isSupportedYouTubeUrl } from "../shared/youtube-target.js";
 import { youtubeVideoId } from "../shared/youtube-target.js";
+import { hasSubtitleDataConsent, SUBTITLE_DATA_CONSENT_KEY, SUBTITLE_DATA_CONSENT_MESSAGE } from "../shared/data-consent.js";
 import { SubtitleSessionStore } from "./subtitle-session-store.js";
 import { VoiceIntentStore } from "./voice-intent-store.js";
 
@@ -25,6 +27,28 @@ const voicePreviewTabs = new Map();
 const stateKey = (tabId) => "tabState-" + String(tabId);
 const modelStateKey = (voiceId) => "modelState-" + String(voiceId);
 
+async function getDataConsentRecord() {
+  const stored = await chrome.storage.local.get(SUBTITLE_DATA_CONSENT_KEY);
+  const record = stored?.[SUBTITLE_DATA_CONSENT_KEY];
+  return hasSubtitleDataConsent(record) ? record : null;
+}
+
+async function hasDataConsent() {
+  return Boolean(await getDataConsentRecord());
+}
+
+function consentToken(record) {
+  return record ? { version: record.version, acceptedAt: record.acceptedAt } : null;
+}
+
+function sameConsentToken(record, token) {
+  return Boolean(record && token && record.version === token.version && record.acceptedAt === token.acceptedAt);
+}
+
+function consentRequired() {
+  return { ok: false, consentRequired: true, error: SUBTITLE_DATA_CONSENT_MESSAGE };
+}
+
 async function offscreenIsOpen() {
   if (typeof chrome.runtime.getContexts === "function") {
     try {
@@ -34,7 +58,7 @@ async function offscreenIsOpen() {
       // Older Chromium forks can expose getContexts without all filters.
     }
   }
-  if (typeof self.clients?.matchAll === "function") {
+  if (typeof self !== "undefined" && typeof self.clients?.matchAll === "function") {
     try {
       const clients = await self.clients.matchAll({ includeUncontrolled: true, type: "window" });
       if (clients.some((client) => client.url === offscreenUrl)) return true;
@@ -47,7 +71,7 @@ async function offscreenIsOpen() {
 
 async function openFallbackRuntimeTab() {
   if (typeof chrome.tabs?.create !== "function") {
-    throw new Error("Браузер не предоставляет ни Offscreen API, ни создание фоновой страницы расширения.");
+    throw new Error(uiMessage("m149"));
   }
   await chrome.tabs.create({ url: offscreenUrl, active: false });
   for (let attempt = 0; attempt < 50; attempt += 1) {
@@ -64,7 +88,7 @@ async function openFallbackRuntimeTab() {
     }
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
-  throw new Error("Фоновая страница Piper открылась, но не ответила. Проверьте ошибки расширения и повторите запуск.");
+  throw new Error(uiMessage("m150"));
 }
 
 async function ensureOffscreen() {
@@ -88,7 +112,7 @@ async function ensureOffscreen() {
       try {
         await openFallbackRuntimeTab();
       } catch (fallbackError) {
-        const apiDetail = apiError ? " Ошибка Offscreen API: " + String(apiError.message ?? apiError) : "";
+        const apiDetail = apiError ? uiMessage("m152") + String(apiError.message ?? apiError) : "";
         throw new Error(String(fallbackError?.message ?? fallbackError) + apiDetail);
       }
     })().finally(() => {
@@ -126,6 +150,17 @@ async function routeContent(message, sender) {
   const tabId = sender.tab?.id;
   if (!Number.isInteger(tabId)) return { ok: false };
   const payload = { ...(message.payload ?? {}), tabId };
+
+  if (message.type === "DATA_CONSENT_REVOKED") {
+    await sendToOffscreen("SESSION_REPLACED", { tabId });
+    return { ok: true };
+  }
+  const modelDownloadConsent = message.type === "MODEL_DOWNLOAD" ? await getDataConsentRecord() : null;
+  if (message.type === "MODEL_DOWNLOAD" && !modelDownloadConsent) return consentRequired();
+  if (["PAGE_STATE", "VOICE_INTENT_GET", "VOICE_INTENT_SET", "SUBTITLE_SESSION_RESTORE", "SUBTITLE_SESSION_SAVE", "SUBTITLE_SESSION_CHECK_VIDEO",
+    "IMPORT_SUBTITLE_FILE", "SELECT_SUBTITLE_SOURCE", "EXPORT_SUBTITLES", "VOICE_PREVIEW"].includes(message.type) && !await hasDataConsent()) {
+    return consentRequired();
+  }
 
   if (["VOICE_INTENT_GET", "VOICE_INTENT_SET", "VOICE_INTENT_CLEAR"].includes(message.type)) {
     if (message.type === "VOICE_INTENT_CLEAR") {
@@ -170,7 +205,7 @@ async function routeContent(message, sender) {
       await sendToOffscreen("SESSION_REPLACED", { tabId });
       await sessionStore.remove(activeSessionKey);
     }
-    await saveTabState(tabId, payload);
+    if (await hasDataConsent()) await saveTabState(tabId, payload);
     return { ok: true };
   }
 
@@ -209,6 +244,9 @@ async function routeContent(message, sender) {
   ]);
   if (!offscreenTypes.has(message.type)) return { ok: false };
 
+  if (["SESSION_START", "SESSION_CUES", "SESSION_RESET", "SESSION_SETTINGS", "SESSION_SEEK", "SESSION_SEEK_COMPLETE", "SESSION_TICK", "SESSION_LIMIT", "VOICE_PREVIEW", "SPEECH_VOLUME"].includes(message.type) &&
+    !await hasDataConsent()) return consentRequired();
+
   if (message.type === "SESSION_START") {
     const { activeSession } = await sessionStore.get(activeSessionKey);
     if (activeSession && activeSession.tabId !== tabId) {
@@ -231,6 +269,11 @@ async function routeContent(message, sender) {
     if (activeSession?.tabId === tabId) await sessionStore.remove(activeSessionKey);
   }
 
+  if (message.type === "MODEL_DOWNLOAD") {
+    const latestConsent = await getDataConsentRecord();
+    if (!sameConsentToken(latestConsent, consentToken(modelDownloadConsent))) return consentRequired();
+    payload.consentToken = consentToken(modelDownloadConsent);
+  }
   const response = await sendToOffscreen(message.type, payload);
   return response ?? { ok: true };
 }
@@ -238,6 +281,12 @@ async function routeContent(message, sender) {
 async function routeOffscreen(message, sender) {
   if (!sender.url?.startsWith(chrome.runtime.getURL(""))) return { ok: false };
   const payload = message.payload ?? {};
+  if (message.type === "DATA_CONSENT_CHECK") {
+    return { ok: true, consentToken: consentToken(await getDataConsentRecord()) };
+  }
+  if (Number.isInteger(payload.tabId) && message.type !== MESSAGE.MODEL_STATUS && !await hasDataConsent()) {
+    return { ok: true, discarded: true };
+  }
   if (message.type === MESSAGE.MODEL_STATUS) {
     const modelState = payload.modelState ?? payload;
     const voiceId = payload.voiceId ?? modelState.voiceId;
@@ -261,6 +310,14 @@ async function routeOffscreen(message, sender) {
 
 async function routePopup(message, sender) {
   if (!sender.url?.startsWith(chrome.runtime.getURL("popup/"))) return { ok: false };
+  const currentConsent = await getDataConsentRecord();
+  const consentGranted = Boolean(currentConsent);
+  if (message.type === "GET_STATUS" && !consentGranted) {
+    return { ok: true, consentRequired: true, state: { consentRequired: true, enabled: false }, modelState: { status: "not_loaded", percent: 0 }, modelStates: {} };
+  }
+  if (!consentGranted && (message.type === "MODEL_DOWNLOAD" || message.type === "EXPORT_SUBTITLES" || message.type === "IMPORT_SUBTITLE_FILE" ||
+      message.type === "SELECT_SUBTITLE_SOURCE" || message.type === "VOICE_PREVIEW" ||
+      (message.type === "CONTROL" && message.payload?.action === "enable"))) return consentRequired();
   if (message.type === "SUBTITLE_SESSION_SUPPORT") {
     return { ok: true, supported: await subtitleSessions.probe() };
   }
@@ -274,7 +331,7 @@ async function routePopup(message, sender) {
       voiceId = normalizeSettings(settings ?? {}).voiceId;
       liveModelState = await sendToOffscreen("GET_MODEL_STATE", { voiceId });
     } catch (error) {
-      runtimeError = "Не удалось запустить локальный Piper: " + String(error?.message ?? error).slice(0, 180);
+      runtimeError = uiMessage("m153") + String(error?.message ?? error).slice(0, 180);
     }
     const modelStateKeys = Object.values(VOICE_MODELS).map((model) => modelStateKey(model.id));
     const stored = await sessionStore.get([
@@ -294,17 +351,17 @@ async function routePopup(message, sender) {
         });
         const readiness = getContentScriptReadiness(tab?.url, page);
         if (readiness === "unavailable") {
-          pageError = "Не удалось получить состояние расширения с этой вкладки YouTube. Перезагрузите её и повторите.";
+          pageError = uiMessage("m154");
         } else if (readiness === "outdated") {
           outdatedPageScript = true;
         }
         if (outdatedPageScript) {
-          pageError = "Текущая вкладка использует старую версию SubVo. Перезагрузите страницу YouTube, чтобы применить обновление.";
+          pageError = uiMessage("m155");
         }
       } catch {
         pageError = isSupportedYouTubeUrl(tab?.url)
-          ? "Content-script не подключился к YouTube. Перезагрузите вкладку после установки или обновления расширения."
-          : "Эта вкладка не является youtube.com. Откройте страницу видео YouTube.";
+          ? uiMessage("m156")
+          : uiMessage("m157");
       }
     }
     const savedPage = stored[stateKey(tab?.id)];
@@ -338,9 +395,35 @@ async function routePopup(message, sender) {
       voiceId: message.payload?.voiceId ?? DEFAULT_VOICE_ID
     });
   }
+  if (message.type === "RELOAD_YOUTUBE_PAGE") {
+    if (!consentGranted) return consentRequired();
+    const expectedVideoId = youtubeVideoId(tab?.url ?? "");
+    if (!Number.isInteger(tab?.id) || !isSupportedYouTubeUrl(tab?.url) || !expectedVideoId) {
+      return { ok: false, error: uiMessage("m158") };
+    }
+    try {
+      const response = await chrome.tabs.sendMessage(tab.id, {
+        scope,
+        target: "content",
+        type: "GET_STATUS"
+      });
+      const state = response?.state;
+      if (state?.dataConsentGranted !== true || state?.videoFound !== true ||
+          state?.videoId !== expectedVideoId || state?.source !== "youtube" ||
+          state?.bridgeReady !== true || state?.subtitlesVisible !== true ||
+          state?.trackFound === true || state?.trackPending === true ||
+          state?.reloadYouTubeRequired !== true) {
+        return { ok: false, error: uiMessage("m159") };
+      }
+      await chrome.tabs.reload(tab.id);
+      return { ok: true };
+    } catch {
+      return { ok: false, error: uiMessage("m160") };
+    }
+  }
   if (message.type === "EXPORT_SUBTITLES") {
     if (!Number.isInteger(tab?.id) || !isSupportedYouTubeUrl(tab?.url)) {
-      return { ok: false, error: "Откройте видео YouTube с распознанными субтитрами." };
+      return { ok: false, error: uiMessage("m161") };
     }
     try {
       return await chrome.tabs.sendMessage(tab.id, {
@@ -355,12 +438,12 @@ async function routePopup(message, sender) {
         }
       });
     } catch {
-      return { ok: false, error: "Не удалось получить дорожку со страницы. Обновите вкладку YouTube и повторите." };
+      return { ok: false, error: uiMessage("m162") };
     }
   }
   if (message.type === "IMPORT_SUBTITLE_FILE" || message.type === "SELECT_SUBTITLE_SOURCE") {
     if (!Number.isInteger(tab?.id) || !isSupportedYouTubeUrl(tab?.url)) {
-      return { ok: false, error: "Откройте видео YouTube перед выбором источника субтитров." };
+      return { ok: false, error: uiMessage("m163") };
     }
     try {
       return await chrome.tabs.sendMessage(tab.id, {
@@ -370,15 +453,15 @@ async function routePopup(message, sender) {
         payload: message.payload ?? {}
       });
     } catch {
-      return { ok: false, error: "Не удалось связаться со страницей YouTube. Обновите вкладку и повторите." };
+      return { ok: false, error: uiMessage("m164") };
     }
   }
   if (message.type === "VOICE_PREVIEW") {
     if (!Number.isInteger(tab?.id) || !isSupportedYouTubeUrl(tab?.url)) {
-      return { ok: false, error: "Откройте видео YouTube, чтобы проверить выбранный голос." };
+      return { ok: false, error: uiMessage("m165") };
     }
     const token = String(message.payload?.token ?? "").slice(0, 120);
-    if (!token) return { ok: false, error: "Не удалось начать проверку голоса." };
+    if (!token) return { ok: false, error: uiMessage("m166") };
     voicePreviewTabs.set(token, tab.id);
     try {
       return await chrome.tabs.sendMessage(tab.id, {
@@ -388,7 +471,7 @@ async function routePopup(message, sender) {
         payload: message.payload ?? {}
       });
     } catch {
-      return { ok: false, error: "Не удалось связаться со страницей YouTube. Обновите вкладку и повторите." };
+      return { ok: false, error: uiMessage("m164") };
     } finally {
       if (voicePreviewTabs.get(token) === tab.id) voicePreviewTabs.delete(token);
     }
@@ -410,7 +493,7 @@ async function routePopup(message, sender) {
     return { ok: true, cancelled: true };
   }
   if (message.type === "CONTROL" || message.type === "SETTINGS") {
-    if (!Number.isInteger(tab?.id)) return { ok: false, error: "Откройте YouTube в активной вкладке." };
+    if (!Number.isInteger(tab?.id)) return { ok: false, error: uiMessage("m168") };
     try {
       return await chrome.tabs.sendMessage(tab.id, {
         scope,
@@ -420,21 +503,24 @@ async function routePopup(message, sender) {
       });
     } catch {
       const error = isSupportedYouTubeUrl(tab?.url)
-        ? "Content-script не ответил. Перезагрузите вкладку YouTube и повторите действие."
-        : "Эта вкладка не является youtube.com. Откройте страницу видео YouTube.";
+        ? uiMessage("m169")
+        : uiMessage("m157");
       return { ok: false, error };
     }
   }
   if (message.type === "MODEL_DOWNLOAD") {
+    const latestConsent = await getDataConsentRecord();
+    if (!sameConsentToken(latestConsent, consentToken(currentConsent))) return consentRequired();
     return sendToOffscreen("MODEL_DOWNLOAD", {
-      voiceId: message.payload?.voiceId ?? DEFAULT_VOICE_ID
+      voiceId: message.payload?.voiceId ?? DEFAULT_VOICE_ID,
+      consentToken: consentToken(currentConsent)
     });
   }
   if (message.type === "MODEL_DELETE") {
     const voiceId = String(message.payload?.voiceId ?? DEFAULT_VOICE_ID);
     const { settings } = await chrome.storage.local.get("settings");
     if (normalizeSettings(settings ?? {}).voiceId === voiceId) {
-      return { ok: false, error: "Сначала выберите другую модель Piper, затем удалите эту." };
+      return { ok: false, error: uiMessage("m030") };
     }
     return sendToOffscreen("MODEL_DELETE", { voiceId });
   }
@@ -445,10 +531,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.scope !== scope) return;
   if (message.target === "offscreen" && !sender.url?.startsWith(offscreenUrl)) return;
   let work;
-  if (sender.tab?.id !== undefined) {
-    work = routeContent(message, sender);
-  } else if (sender.url === offscreenUrl || sender.url?.startsWith(offscreenUrl + "?")) {
+  if (sender.url === offscreenUrl || sender.url?.startsWith(offscreenUrl + "?")) {
     work = routeOffscreen(message, sender);
+  } else if (sender.tab?.id !== undefined) {
+    work = routeContent(message, sender);
   } else {
     work = routePopup(message, sender);
   }
@@ -457,7 +543,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     .catch((error) => {
       sendResponse({
         ok: false,
-        error: String(error?.message ?? "Не удалось связаться с Piper.")
+        error: String(error?.message ?? uiMessage("m172"))
       });
     });
   return true;
@@ -475,14 +561,45 @@ chrome.tabs.onRemoved.addListener(async (tabId) => {
 });
 
 chrome.storage.onChanged?.addListener((changes, area) => {
+  if (area === "local" && changes[SUBTITLE_DATA_CONSENT_KEY] &&
+    !hasSubtitleDataConsent(changes[SUBTITLE_DATA_CONSENT_KEY].newValue)) {
+    void (async () => {
+      const revokedConsentToken = consentToken(changes[SUBTITLE_DATA_CONSENT_KEY].oldValue);
+      if (await offscreenIsOpen()) {
+        const cancelDownloads = sendToOffscreen("MODEL_DOWNLOADS_CANCEL", { consentToken: revokedConsentToken }).catch(() => {});
+        const { activeSession } = await sessionStore.get(activeSessionKey);
+        const stopSession = Number.isInteger(activeSession?.tabId)
+          ? sendToOffscreen("SESSION_REPLACED", { tabId: activeSession.tabId }).catch(() => {})
+          : Promise.resolve();
+        await Promise.all([cancelDownloads, stopSession]);
+      }
+      if (chrome.storage.session?.clear) {
+        const { activeSession } = await chrome.storage.session.get(activeSessionKey);
+        await chrome.storage.session.clear();
+      }
+      else {
+        const localValues = await chrome.storage.local.get(null);
+        const keys = Object.keys(localValues).filter(key => key === activeSessionKey || key.startsWith("tabState-") || key.startsWith("voiceIntent-") || key.startsWith("subtitleSession-"));
+        if (keys.length) await chrome.storage.local.remove(keys);
+      }
+      const tabs = await chrome.tabs.query({});
+      await Promise.all(tabs.filter(tab => Number.isInteger(tab.id)).map(tab =>
+        sendToTab(tab.id, "DATA_CONSENT_REVOKED", {})));
+    })().catch(error => console.error("SubVo: failed to clear data after consent revocation", error));
+  }
   if (area === "local" && changes.settings) {
     subtitlePersistenceAllowed = normalizeSettings(changes.settings.newValue).rememberSubtitles;
-    if (!subtitlePersistenceAllowed) void subtitleSessions.cleanup(new Set()).catch(() => {});
+    if (!subtitlePersistenceAllowed) {
+      void hasDataConsent().then(allowed => {
+        if (allowed) return subtitleSessions.cleanup(new Set());
+      }).catch(() => {});
+    }
   }
 });
 
 // A worker can restart after tabs have already closed.
 void (async () => {
+  if (!await hasDataConsent()) return;
   if (!await subtitleSessions.probe() || typeof chrome.tabs.query !== "function") return;
   const tabs = await chrome.tabs.query({});
   const { settings } = await chrome.storage.local.get("settings");
@@ -493,6 +610,7 @@ void (async () => {
 
 async function clearFallbackSessionState() {
   if (hasEphemeralSessionStorage) return;
+  if (!await hasDataConsent()) return;
   const values = await chrome.storage.local.get(null);
   const keys = Object.keys(values).filter((key) =>
     key === activeSessionKey || key === "modelState" || key.startsWith("tabState-")

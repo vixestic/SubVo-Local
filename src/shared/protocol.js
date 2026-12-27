@@ -30,7 +30,7 @@ export const MESSAGE = Object.freeze({
   GET_STATUS: "GET_STATUS"
 });
 
-export const DEFAULT_VOICE_ID = "ru_RU-igm3804-medium";
+export const DEFAULT_VOICE_ID = "ru_RU-kat580-medium";
 export const CONTENT_SCRIPT_STATE_VERSION = 2;
 export const LAG_WARNING_THRESHOLDS_SECONDS = Object.freeze([1, 2, 3, 4, 5]);
 
@@ -159,6 +159,57 @@ export const VOICE_MODELS = Object.freeze({
     modelConfigUrl: "https://huggingface.co/rhasspy/piper-voices/resolve/f91ed70ea42ea6cd64ed84e69e1d005dade0b9d7/uk/uk_UA/ukrainian_tts/medium/uk_UA-ukrainian_tts-medium.onnx.json",
     sampleRate: 22050,
     license: "CC0-1.0"
+  }),
+  "en_US-kristin-medium": Object.freeze({
+    id: "en_US-kristin-medium",
+    name: "Kristin",
+    label: "Английский · Kristin medium",
+    languageCode: "en_US",
+    revision: "0ca208afc2a2ee102b1e961e72e0a7e4907be3d0",
+    fileName: "en_US-kristin-medium.onnx",
+    configFile: "en_US-kristin-medium.onnx.json",
+    sizeBytes: 63531379,
+    sha256: "5849957f929cbf720c258f8458692d6103fff2f0e3d3b19c8259474bb06a18d4",
+    configSha256: "5681426d4aead22195de70531eeeeddb46493cfaffc5764b2ea3db73428b651c",
+    espeakVoice: "en",
+    modelUrl: "https://huggingface.co/rhasspy/piper-voices/resolve/0ca208afc2a2ee102b1e961e72e0a7e4907be3d0/en/en_US/kristin/medium/en_US-kristin-medium.onnx",
+    modelConfigUrl: "https://huggingface.co/rhasspy/piper-voices/resolve/0ca208afc2a2ee102b1e961e72e0a7e4907be3d0/en/en_US/kristin/medium/en_US-kristin-medium.onnx.json",
+    sampleRate: 22050,
+    license: "Public Domain"
+  }),
+  "en_US-joe-medium": Object.freeze({
+    id: "en_US-joe-medium",
+    name: "Joe",
+    label: "Английский · Joe medium",
+    languageCode: "en_US",
+    revision: "0ca208afc2a2ee102b1e961e72e0a7e4907be3d0",
+    fileName: "en_US-joe-medium.onnx",
+    configFile: "en_US-joe-medium.onnx.json",
+    sizeBytes: 63221984,
+    sha256: "abf4b998e34045cbd00eaf050de2de620f81ded6eb8b85a24b022a1c2b3f08d2",
+    configSha256: "9b91a652090ffa8a49e36569afa9acc8ead2b3a22a950e8e6ca11914f3e85d56",
+    espeakVoice: "en-us",
+    modelUrl: "https://huggingface.co/rhasspy/piper-voices/resolve/0ca208afc2a2ee102b1e961e72e0a7e4907be3d0/en/en_US/joe/medium/en_US-joe-medium.onnx",
+    modelConfigUrl: "https://huggingface.co/rhasspy/piper-voices/resolve/0ca208afc2a2ee102b1e961e72e0a7e4907be3d0/en/en_US/joe/medium/en_US-joe-medium.onnx.json",
+    sampleRate: 22050,
+    license: "CC0-1.0"
+  }),
+  "en_US-mike-medium": Object.freeze({
+    id: "en_US-mike-medium",
+    name: "Mike",
+    label: "Английский · Mike medium",
+    languageCode: "en_US",
+    revision: "0ca208afc2a2ee102b1e961e72e0a7e4907be3d0",
+    fileName: "en_US-mike-medium.onnx",
+    configFile: "en_US-mike-medium.onnx.json",
+    sizeBytes: 63221984,
+    sha256: "6876866e3dfadc7f044bc5e4fbac16c47b5a1e79eaec04e3bb0c2c6e9da8a857",
+    configSha256: "8c6e040667a91624501e4b30c460ef389ad3c995164788c89dd9522151ecbc4c",
+    espeakVoice: "en-us",
+    modelUrl: "https://huggingface.co/rhasspy/piper-voices/resolve/0ca208afc2a2ee102b1e961e72e0a7e4907be3d0/en/en_US/mike/medium/en_US-mike-medium.onnx",
+    modelConfigUrl: "https://huggingface.co/rhasspy/piper-voices/resolve/0ca208afc2a2ee102b1e961e72e0a7e4907be3d0/en/en_US/mike/medium/en_US-mike-medium.onnx.json",
+    sampleRate: 22050,
+    license: "CC0-1.0"
   })
 });
 
@@ -167,9 +218,10 @@ export function getVoiceModel(voiceId) {
 }
 
 export function getVoicePreviewText(voiceId) {
-  return getVoiceModel(voiceId).languageCode === "uk"
-    ? "Добрий день! Як у вас справи?"
-    : "Проверка работы голоса";
+  const language = getVoiceModel(voiceId).languageCode.split(/[-_]/)[0].toLowerCase();
+  if (language === "uk") return "Добрий день! Як у вас справи?";
+  if (language === "en") return "Hello! How are you?";
+  return "Проверка работы голоса";
 }
 
 export const MODEL = VOICE_MODELS[DEFAULT_VOICE_ID];

@@ -1,3 +1,4 @@
+import { displayMessage } from "../src/shared/i18n.js";
 /*!
  * SPDX-FileCopyrightText: 2026 Vixestic
  * SPDX-License-Identifier: GPL-3.0-only
@@ -39,28 +40,28 @@ test("source export preserves duplicate cue blocks while the playback parser kee
 });
 
 test("file extension and actual content must both match SRT or WebVTT", () => {
-  assert.throws(() => parseSubtitleFile({ filename: "lesson.ass", text: srt }), /только файлы SRT и VTT/);
-  assert.throws(() => parseSubtitleFile({ filename: "lesson.srt", text: vtt }), /не совпадают/);
-  assert.throws(() => parseSubtitleFile({ filename: "lesson.vtt", text: srt }), /не совпадают/);
+  assert.throws(() => parseSubtitleFile({ filename: "lesson.ass", text: srt }), error => /только файлы SRT и VTT/.test(displayMessage(error.message)));
+  assert.throws(() => parseSubtitleFile({ filename: "lesson.srt", text: vtt }), error => /не совпадают/.test(displayMessage(error.message)));
+  assert.throws(() => parseSubtitleFile({ filename: "lesson.vtt", text: srt }), error => /не совпадают/.test(displayMessage(error.message)));
 });
 
 test("empty and damaged files get distinct safe errors", () => {
-  assert.throws(() => parseSubtitleFile({ filename: "empty.srt", text: "  \n" }), /Файл субтитров пуст/);
-  assert.throws(() => parseSubtitleFile({ filename: "damaged.srt", text: "not a subtitle file" }), /повреждён/);
-  assert.throws(() => parseSubtitleFile({ filename: "empty.vtt", text: "WEBVTT\n\n" }), /ни одной непустой реплики/);
-  assert.throws(() => parseSubtitleFile({ filename: "damaged.vtt", text: "WEBVTT\n\nthis cue has no timing" }), /повреждён/);
+  assert.throws(() => parseSubtitleFile({ filename: "empty.srt", text: "  \n" }), error => /Файл субтитров пуст/.test(displayMessage(error.message)));
+  assert.throws(() => parseSubtitleFile({ filename: "damaged.srt", text: "not a subtitle file" }), error => /повреждён/.test(displayMessage(error.message)));
+  assert.throws(() => parseSubtitleFile({ filename: "empty.vtt", text: "WEBVTT\n\n" }), error => /ни одной непустой реплики/.test(displayMessage(error.message)));
+  assert.throws(() => parseSubtitleFile({ filename: "damaged.vtt", text: "WEBVTT\n\nthis cue has no timing" }), error => /повреждён/.test(displayMessage(error.message)));
 });
 
 test("oversized files are rejected before caption parsing", () => {
   assert.equal(MAX_SUBTITLE_FILE_BYTES, 5_000_000);
-  assert.throws(() => parseSubtitleFile({ filename: "large.srt", text: srt, byteSize: MAX_SUBTITLE_FILE_BYTES + 1 }), /слишком большой/);
-  assert.throws(() => parseSubtitleFile({ filename: "large.srt", text: "x".repeat(MAX_SUBTITLE_FILE_BYTES + 1) }), /слишком большой/);
+  assert.throws(() => parseSubtitleFile({ filename: "large.srt", text: srt, byteSize: MAX_SUBTITLE_FILE_BYTES + 1 }), error => /слишком большой/.test(displayMessage(error.message)));
+  assert.throws(() => parseSubtitleFile({ filename: "large.srt", text: "x".repeat(MAX_SUBTITLE_FILE_BYTES + 1) }), error => /слишком большой/.test(displayMessage(error.message)));
 });
 
 test("duration validation rejects only a known duration exceeded by a caption", () => {
   assert.deepEqual(validateSubtitleDuration([{ end: 8 }], 8), { checked: true, maxEnd: 8 });
   assert.deepEqual(validateSubtitleDuration([{ end: 11 }], 8), { checked: true, maxEnd: 11 });
-  assert.throws(() => validateSubtitleDuration([{ end: 11.001 }], 8), /выходят за длительность/);
+  assert.throws(() => validateSubtitleDuration([{ end: 11.001 }], 8), error => /выходят за длительность/.test(displayMessage(error.message)));
   // Example: 02:10:00.317 is 2.317 seconds beyond 02:09:58.
   assert.deepEqual(validateSubtitleDuration([{ end: 7800.317 }], 7798), { checked: true, maxEnd: 7800.317 });
   assert.deepEqual(validateSubtitleDuration([{ end: 30 }], Number.NaN), { checked: false, maxEnd: null });

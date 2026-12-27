@@ -12,8 +12,9 @@ import { pcmCacheKey, PcmQueue } from "../src/audio/pcm-queue.js";
 const built = await build({entryPoints:["src/offscreen/piper-worker.js"], bundle:true, write:false, format:"iife", platform:"browser"});
 const source = built.outputFiles[0].text;
 const ids = ["lada","mykyta","tetiana"].map(name => "uk_UA-ukrainian_tts-medium-" + name);
+const englishIds = ["en_US-kristin-medium", "en_US-joe-medium", "en_US-mike-medium"];
 
-async function exerciseWorker(id) {
+async function exerciseWorker(id, phonemeReply = {ids:[1,0,14,0,2],phonemes:[97]}) {
   const model = VOICE_MODELS[id];
   const config = fs.readFileSync("assets/model/" + model.configFile);
   const bytes = config.buffer.slice(config.byteOffset, config.byteOffset + config.byteLength);
@@ -37,7 +38,7 @@ async function exerciseWorker(id) {
   class Worker {
     postMessage(message) {
       phonemizations.push(message);
-      queueMicrotask(() => this.onmessage?.({data:{type:"PHONEMES",ids:[1,0,14,0,2]}}));
+      queueMicrotask(() => this.onmessage?.({data:{type:"PHONEMES",...phonemeReply}}));
     }
     terminate() {}
   }
@@ -68,6 +69,7 @@ async function exerciseWorker(id) {
 
 test("preview language follows metadata, including text-based Ukrainian voices", () => {
   for (const id of ids) assert.equal(getVoicePreviewText(id), "Добрий день! Як у вас справи?");
+  for (const id of englishIds) assert.equal(getVoicePreviewText(id), "Hello! How are you?");
   assert.equal(getVoicePreviewText("ru_RU-igm3804-medium"), "Проверка работы голоса");
 });
 
@@ -83,6 +85,25 @@ test("worker uses selected speaker IDs and text input, Russian still uses eSpeak
   const {runs,phonemizations} = await exerciseWorker("ru_RU-igm3804-medium");
   assert.equal(phonemizations[0].voice, "ru");
   assert.equal(runs[0].sid, undefined);
+});
+
+test("English models use their configured eSpeak voice and compatible Piper phoneme IDs", async () => {
+  const phonemeReply = {
+    ids: [1,0,25,0,14,0,74,0,2],
+    phonemes: [109,97,618]
+  };
+  for (const id of englishIds) {
+    const {runs,phonemizations} = await exerciseWorker(id, phonemeReply);
+    const model = VOICE_MODELS[id];
+    const config = JSON.parse(fs.readFileSync("assets/model/" + model.configFile,"utf8"));
+    assert.equal(phonemizations.length, 1);
+    assert.equal(phonemizations[0].voice, model.espeakVoice);
+    const expected = config.vowel_clusters?.length
+      ? [1,0,...config.phoneme_id_map.m,0,...config.phoneme_id_map["aɪ"],0,2]
+      : phonemeReply.ids;
+    assert.deepEqual(Array.from(runs[0].input.data, Number), expected);
+    assert.equal(runs[0].sid, undefined);
+  }
 });
 
 test("audio cache never reuses another speaker's recording", () => {

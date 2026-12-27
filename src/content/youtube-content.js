@@ -3,9 +3,11 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Additional terms: see LICENSES/SUBVO-ADDITIONAL-TERMS.md in the project root.
  */
+import { message as uiMessage, messageKey } from "../shared/ui-message.js";
 import { prepareTrackSpeech, resumeSpeech } from "./speech-track.js";
 import { DuckingController } from "../audio/ducking.js";
 import { CONTENT_SCRIPT_STATE_VERSION, MESSAGE, LIMITS, normalizePlaybackRate, normalizePiperLengthScale, normalizeSettings } from "../shared/protocol.js";
+import { hasSubtitleDataConsent, SUBTITLE_DATA_CONSENT_KEY, SUBTITLE_DATA_CONSENT_MESSAGE, SUBTITLE_DATA_CONSENT_VERSION } from "../shared/data-consent.js";
 import { parseCaptions } from "../parser/captions.js";
 import { segmentCues } from "../parser/segmenter.js";
 import { normalizeSpeechCues } from "../parser/subtitle-normalization.js";
@@ -18,6 +20,7 @@ import { SubtitleSources } from "./subtitle-sources.js";
 import { ACCENT_THEMES } from "../popup/themes.js";
 import { VoiceResumeGate } from "./voice-resume-gate.js";
 import { canDispatchSubtitleQueue, hasPlayableSubtitles, readCaptionVisibility } from "./subtitle-playback-policy.js";
+import { shouldOfferSubtitleReloadHint } from "./subtitle-reload-policy.js";
 import { isSupportedYouTubeUrl, youtubeVideoId } from "../shared/youtube-target.js";
 import { normalizeTrackLanguages } from "../shared/subtitle-language.js";
 import { LagWarningController, predictLagAtMinimumRate } from "../sync/lag-warning.js";
@@ -61,6 +64,8 @@ class YouTubeController {
     this.subtitleStorageNotice = "";
     this.videoMetadataId = "";
     this.enabled = false;
+    this.dataConsent = false;
+    this.consentChangeSeen = false;
     this.settingsLoaded = false;
     this.voiceResume = new VoiceResumeGate({
       check: intent => this.checkVoiceResume(intent),
@@ -114,13 +119,9 @@ class YouTubeController {
     this.cancelledPreviewTokens = new Set();
     this.lastPublishedState = "";
     this.bridgeReady = false;
+    this.reloadYouTubeHintTimer = null;
+    this.reloadYouTubeRequired = false;
     this.bufferWaitElement = null;
-    this.bridgeCheckTimer = setTimeout(() => {
-      if (this.disposed || this.bridgeReady || !this.readVideoId()) return;
-      this.error = "Не подключился скрипт чтения дорожки YouTube. Обновите страницу видео и проверьте ошибки расширения.";
-      this.pushState();
-    }, 2500);
-
     window.addEventListener("message", (event) => this.onPageMessage(event));
     window.addEventListener("yt-navigate-finish", () => this.onNavigation());
     window.addEventListener("yt-page-data-updated", () => this.onNavigation());
@@ -133,7 +134,7 @@ class YouTubeController {
       this.onExtensionMessage(message)
         .then((result) => sendResponse(result))
         .catch((error) => {
-          this.error = String(error?.message ?? "Не удалось обновить SubVo Local.");
+          this.error = String(error?.message ?? uiMessage("m173"));
           this.pushState();
           sendResponse({ ok: false, error: this.error });
         });
@@ -141,26 +142,34 @@ class YouTubeController {
     });
 
     chrome.storage.onChanged.addListener((changes, area) => {
-      if (area !== "local" || !changes.settings?.newValue) return;
-      this.applySettings(changes.settings.newValue);
+      if (area !== "local") return;
+      if (changes[SUBTITLE_DATA_CONSENT_KEY]) {
+        this.consentChangeSeen = true;
+        if (hasSubtitleDataConsent(changes[SUBTITLE_DATA_CONSENT_KEY].newValue)) {
+          this.acceptDataConsent({ restoreVoice: false });
+        } else {
+          void this.revokeDataConsent();
+        }
+      }
+      if (changes.settings?.newValue) this.applySettings(changes.settings.newValue);
     });
 
-    void chrome.storage.local.get(["settings"]).then((stored) => {
+    void chrome.storage.local.get(["settings", SUBTITLE_DATA_CONSENT_KEY]).then((stored) => {
       this.settingsLoaded = true;
       this.applySettings(stored.settings);
-      this.syncPage();
+      if (!this.consentChangeSeen && hasSubtitleDataConsent(stored[SUBTITLE_DATA_CONSENT_KEY])) {
+        this.acceptDataConsent({ restoreVoice: true });
+      }
     });
     void this.sendBackground("TAB_READY", {
-      documentId: this.documentId,
-      videoId: this.readVideoId()
+      documentId: this.documentId
     });
-    window.postMessage({
-      channel: bridgeChannel,
-      marker: "subvo-local",
-      type: "BRIDGE_PING"
-    }, location.origin);
+  }
 
+  startPageObservers() {
+    if (this.navigationObserver || this.disposed) return;
     this.navigationObserver = new MutationObserver((records) => {
+      if (!this.dataConsent) return;
       const relevant = records.some((record) => {
         const target = record.target instanceof Element ? record.target : record.target.parentElement;
         return !target?.closest("#ytp-caption-window-container, .ytp-caption-segment, .caption-window");
@@ -170,17 +179,88 @@ class YouTubeController {
         this.navigationCheckQueued = true;
         queueMicrotask(() => {
           this.navigationCheckQueued = false;
+          if (!this.dataConsent) return;
           this.syncPage();
           this.observeCaptionButton();
           this.syncBufferWaitIndicator();
         });
       }
     });
-    this.navigationObserver.observe(document.documentElement, {
-      childList: true,
-      subtree: true
-    });
+    this.navigationObserver.observe(document.documentElement, { childList: true, subtree: true });
     this.observeCaptionButton();
+  }
+
+  acceptDataConsent({ restoreVoice = false } = {}) {
+    if (this.disposed || this.dataConsent) return;
+    this.dataConsent = true;
+    if (this.error === SUBTITLE_DATA_CONSENT_MESSAGE) this.error = "";
+    this.consentPreviouslyGranted = restoreVoice;
+    this.startPageObservers();
+    this.bridgeReady = false;
+    window.postMessage({
+      channel: bridgeChannel,
+      marker: "subvo-local",
+      type: "BRIDGE_CONSENT",
+      consentVersion: SUBTITLE_DATA_CONSENT_VERSION
+    }, location.origin);
+    this.bridgeCheckTimer = setTimeout(() => {
+      if (this.disposed || !this.dataConsent || this.bridgeReady || !this.readVideoId()) return;
+      this.error = uiMessage("m174");
+      this.pushState();
+    }, 2500);
+    this.restoreVoiceAfterConsent = restoreVoice;
+    this.syncPage();
+    this.restoreVoiceAfterConsent = false;
+  }
+
+  async revokeDataConsent() {
+    if (!this.dataConsent && !this.fileTrack && !this.sessionActive) return;
+    this.dataConsent = false;
+    this.clearYouTubeReloadHint();
+    this.subtitleIntent = (this.subtitleIntent ?? 0) + 1;
+    this.subtitleRestoreGeneration = (this.subtitleRestoreGeneration ?? 0) + 1;
+    this.subtitleRestorePending = false;
+    this.cancelVoiceResume(true);
+    if (this.voicePreview) {
+      await this.cancelVoicePreview(this.voicePreview.token, {
+        resume: false,
+        message: SUBTITLE_DATA_CONSENT_MESSAGE
+      });
+    }
+    this.disable({ message: SUBTITLE_DATA_CONSENT_MESSAGE });
+    await this.clearVoiceWork();
+    this.unbindVideo();
+    this.videoMetadataId = "";
+    this.subtitleSources.resetForVideo();
+    this.trackKey = "";
+    this.trackVideoId = "";
+    this.trackLabel = "";
+    this.trackLanguages = null;
+    this.pendingTrackKey = "";
+    this.pendingTrackLabel = "";
+    this.pendingTrackLanguages = null;
+    this.pendingTrackRequestId = 0;
+    this.pendingTrackCues.clear();
+    this.pendingTrackSourceCues.clear();
+    this.trackPending = false;
+    this.cuesByKey.clear();
+    this.youtubeCues = [];
+    this.sourceCuesByKey.clear();
+    this.phrases = [];
+    this.queueCursor = 0;
+    this.lastQueuedId = "";
+    this.spokenPhraseCounter.select("");
+    this.error = SUBTITLE_DATA_CONSENT_MESSAGE;
+    this.bridgeReady = false;
+    clearTimeout(this.bridgeCheckTimer);
+    window.postMessage({ channel: bridgeChannel, marker: "subvo-local", type: "BRIDGE_REVOKE" }, location.origin);
+    this.captionObserver?.disconnect();
+    this.captionObserver = null;
+    this.navigationObserver?.disconnect();
+    this.navigationObserver = null;
+    this.bufferWaitElement?.remove();
+    this.bufferWaitElement = null;
+    this.pushState();
   }
 
   makeId() {
@@ -222,7 +302,7 @@ class YouTubeController {
     } catch (error) {
       return {
         ok: false,
-        error: String(error?.message ?? "Не удалось связаться с фоновым модулем расширения.")
+        error: String(error?.message ?? uiMessage("m175"))
       };
     }
   }
@@ -240,28 +320,29 @@ class YouTubeController {
   }
 
   async startVoicePreview(payload = {}) {
+    if (!this.dataConsent) return { ok: false, consentRequired: true, error: SUBTITLE_DATA_CONSENT_MESSAGE };
     const token = String(payload.token ?? "").slice(0, 120);
-    if (!token) return { ok: false, error: "Не удалось начать проверку голоса." };
-    if (this.cancelledPreviewTokens.delete(token)) return { ok: false, cancelled: true, error: "Проверка голоса отменена." };
-    if (this.voicePreview) return { ok: false, error: "Проверка другого голоса уже выполняется." };
+    if (!token) return { ok: false, error: uiMessage("m166") };
+    if (this.cancelledPreviewTokens.delete(token)) return { ok: false, cancelled: true, error: uiMessage("m177") };
+    if (this.voicePreview) return { ok: false, error: uiMessage("m178") };
     this.syncPage();
     const video = this.video;
     const videoId = this.videoId;
-    if (!video || !videoId) return { ok: false, error: "Для проверки голоса откройте видео YouTube." };
+    if (!video || !videoId) return { ok: false, error: uiMessage("m179") };
 
     const voiceId = this.settings.voiceId;
     let modelState;
     try {
       modelState = await this.sendOffscreen("GET_MODEL_STATE", { voiceId });
     } catch (error) {
-      return { ok: false, error: String(error?.message ?? "Не удалось проверить модель Piper.") };
+      return { ok: false, error: String(error?.message ?? uiMessage("m180")) };
     }
-    if (this.cancelledPreviewTokens.delete(token)) return { ok: false, cancelled: true, error: "Проверка голоса отменена." };
+    if (this.cancelledPreviewTokens.delete(token)) return { ok: false, cancelled: true, error: uiMessage("m177") };
     if (modelState?.status !== "ready") {
-      return { ok: false, error: "Модель выбранного голоса не загружена. Нажмите «Загрузить» в блоке «Озвучка»." };
+      return { ok: false, error: uiMessage("m182") };
     }
     if (this.disposed || this.video !== video || this.videoId !== videoId) {
-      return { ok: false, cancelled: true, error: "Видео изменилось до начала проверки голоса." };
+      return { ok: false, cancelled: true, error: uiMessage("m183") };
     }
 
     const preview = {
@@ -280,7 +361,7 @@ class YouTubeController {
     preview.cancelPromise = new Promise((resolve) => { preview.cancelResolve = resolve; });
     this.voicePreview = preview;
     preview.cancelTimer = setTimeout(() => {
-      void this.cancelVoicePreview(token, { message: "Проверка голоса остановлена по тайм-ауту." });
+      void this.cancelVoicePreview(token, { message: uiMessage("m184") });
     }, VOICE_PREVIEW_TIMEOUT_MS);
 
     if (preview.wasPlaying) {
@@ -304,17 +385,17 @@ class YouTubeController {
       });
       result = await Promise.race([work, preview.cancelPromise]);
       if (!result?.ok && !result?.cancelled) {
-        result = { ok: false, error: result?.error || "Не удалось воспроизвести проверочную фразу." };
+        result = { ok: false, error: result?.error || uiMessage("m082") };
       }
     } catch (error) {
-      result = { ok: false, error: String(error?.message ?? "Не удалось воспроизвести проверочную фразу.") };
+      result = { ok: false, error: String(error?.message ?? uiMessage("m082")) };
     } finally {
       await this.finishVoicePreview(preview);
     }
     return result;
   }
 
-  async cancelVoicePreview(token, { resume = true, message = "Проверка голоса отменена." } = {}) {
+  async cancelVoicePreview(token, { resume = true, message = uiMessage("m177") } = {}) {
     const id = String(token ?? "").slice(0, 120);
     const preview = this.voicePreview;
     if (!preview || preview.token !== id) {
@@ -362,14 +443,23 @@ class YouTubeController {
   }
 
   async onExtensionMessage(message) {
-    if (message.type === "GET_STATUS") return { ok: true, state: this.snapshot() };
+    if (message.type === "GET_STATUS") return this.dataConsent
+      ? { ok: true, state: this.snapshot() }
+      : { ok: true, consentRequired: true, state: { consentRequired: true, enabled: false } };
+    if (message.type === "DATA_CONSENT_REVOKED") {
+      await this.revokeDataConsent();
+      return { ok: true };
+    }
     const payload = message.payload ?? {};
+    if (!this.dataConsent && ["IMPORT_SUBTITLE_FILE", "SELECT_SUBTITLE_SOURCE", "EXPORT_SUBTITLES", "VOICE_PREVIEW"].includes(message.type)) {
+      return { ok: false, consentRequired: true, error: SUBTITLE_DATA_CONSENT_MESSAGE };
+    }
     if (message.type === "IMPORT_SUBTITLE_FILE") return this.importSubtitleFile(payload);
     if (message.type === "SELECT_SUBTITLE_SOURCE") return this.selectSubtitleSource(payload.source);
     if (message.type === "EXPORT_SUBTITLES") {
       const state = this.snapshot();
       if (!state.trackFound) {
-        return { ok: false, error: "Сначала включите субтитры и дождитесь, пока SubVo распознает выбранную дорожку." };
+        return { ok: false, error: uiMessage("m188") };
       }
       const originalCues = payload.originalCues === true;
       const duration = this.videoMetadataId === this.videoId && this.video?.readyState >= 1
@@ -382,7 +472,7 @@ class YouTubeController {
         end,
         text: originalCues ? (rawText ?? text) : text
       }));
-      if (!cues.length) return { ok: false, error: "В выбранной дорожке пока нет фраз для скачивания." };
+      if (!cues.length) return { ok: false, error: uiMessage("m189") };
       return {
         ok: true,
         videoTitle: state.videoTitle,
@@ -404,7 +494,7 @@ class YouTubeController {
       return { ok: true, state: this.snapshot() };
     }
     if (message.type === "SESSION_REPLACED") {
-      this.disable({ message: "Озвучка перенесена в другую вкладку YouTube." });
+      this.disable({ message: uiMessage("m190") });
       return { ok: true };
     }
     if (message.type === MESSAGE.MODEL_STATUS) {
@@ -476,7 +566,7 @@ class YouTubeController {
     }
     if (message.type === MESSAGE.ERROR) {
       if (!this.isCurrentSpeechPayload(payload)) return { ok: true };
-      this.error = payload.error ?? "Не удалось подготовить речь Piper.";
+      this.error = payload.error ?? uiMessage("m191");
       if (payload.errorKind === "synthesis") this.lastSynthesisError = this.error;
       this.errorId = payload.errorId ?? (this.errorId ?? 0) + 1;
       this.ducking.restore();
@@ -534,7 +624,7 @@ class YouTubeController {
         .then((result) => {
           if (!this.sessionActive || this.sessionId !== sessionId || this.generation !== generation) return;
           if (result?.ok === false) {
-            this.error = result.error || "Не удалось применить настройки к текущей очереди.";
+            this.error = result.error || uiMessage("m192");
           } else {
             this.queueMore();
           }
@@ -542,7 +632,7 @@ class YouTubeController {
         })
         .catch((error) => {
           if (this.sessionId === sessionId && this.generation === generation) {
-            this.error = String(error?.message ?? "Не удалось применить настройки к текущей очереди.");
+            this.error = String(error?.message ?? uiMessage("m192"));
             this.pushState();
           }
         });
@@ -715,6 +805,7 @@ class YouTubeController {
   }
 
   async selectSubtitleSource(source, { restoring = false } = {}) {
+    if (!this.dataConsent) return { ok: false, consentRequired: true, error: SUBTITLE_DATA_CONSENT_MESSAGE };
     if (!restoring) {
       this.subtitleIntent = (this.subtitleIntent ?? 0) + 1;
       if (this.voiceResume?.pending) this.cancelVoiceResume(true);
@@ -728,7 +819,7 @@ class YouTubeController {
     if (!stopped.ok) return stopped;
     this.syncPage();
     if (this.disposed || targetVideoId !== this.videoId) {
-      return { ok: false, error: "Видео изменилось во время переключения источника." };
+      return { ok: false, error: uiMessage("m194") };
     }
     const switched = this.subtitleSources.select(source, targetVideoId);
     if (!switched.ok) {
@@ -754,22 +845,23 @@ class YouTubeController {
     try {
       const result = await this.clearVoiceWork();
       if (result?.ok !== false) return { ok: true };
-      throw new Error(result.error || "Не удалось остановить очередь озвучки.");
+      throw new Error(result.error || uiMessage("m195"));
     } catch (error) {
       console.error("SubVo: subtitle source transition failed", error);
       if (!this.disposed && this.videoId === videoId && this.enabled && this.activeTrackAvailable) {
         this.startFreshSession();
       }
-      return { ok: false, error: "Не удалось переключить субтитры. Прежний источник сохранён." };
+      return { ok: false, error: uiMessage("m196") };
     }
   }
 
   async importSubtitleFile(payload = {}, { restoring = false } = {}) {
+    if (!this.dataConsent) return { ok: false, consentRequired: true, error: SUBTITLE_DATA_CONSENT_MESSAGE };
     if (!restoring) this.subtitleIntent = (this.subtitleIntent ?? 0) + 1;
     this.syncPage();
-    if (!this.video || !this.videoId) return { ok: false, error: "Откройте видео YouTube перед загрузкой субтитров." };
+    if (!this.video || !this.videoId) return { ok: false, error: uiMessage("m197") };
     if (!payload.videoId || payload.videoId !== this.videoId) {
-      return { ok: false, error: "Видео изменилось. Выберите файл ещё раз для текущего ролика." };
+      return { ok: false, error: uiMessage("m198") };
     }
     try {
       const { cues, sourceCues } = parseSubtitleFile({
@@ -778,7 +870,7 @@ class YouTubeController {
         byteSize: payload.byteSize
       });
       const phrases = segmentCues(cues);
-      if (!phrases.length) return { ok: false, error: "В файле не найдено пригодных для озвучивания реплик." };
+      if (!phrases.length) return { ok: false, error: uiMessage("m199") };
       const durationIsCurrent = this.videoMetadataId === this.videoId && this.video.readyState >= 1;
       let durationChecked = false;
       if (durationIsCurrent) {
@@ -805,7 +897,7 @@ class YouTubeController {
         if (!stopped.ok) return stopped;
       }
       if (this.disposed || targetVideoId !== this.videoId) {
-        return { ok: false, error: "Видео изменилось во время проверки. Загрузите файл ещё раз." };
+        return { ok: false, error: uiMessage("m202") };
       }
       this.subtitleSources.replaceFile(replacement);
       let selectedFile = false;
@@ -826,26 +918,26 @@ class YouTubeController {
         durationChecked,
         state: this.snapshot(),
         message: durationChecked
-          ? `Загружен файл «${filename}». Найдено фраз: ${prepared.length}.`
-          : `Файл «${filename}» загружен. Длительность видео пока неизвестна, поэтому совместимость таймкодов не проверена.`
+          ? uiMessage("m203", {p0: filename, p1: prepared.length})
+          : uiMessage("m204", {p0: filename})
       };
     } catch (error) {
       console.error("SubVo: subtitle import failed", error);
-      return { ok: false, error: error instanceof Error ? error.message : "Не удалось подготовить субтитры." };
+      return { ok: false, error: error instanceof Error ? error.message : uiMessage("m205") };
     }
   }
 
   persistSubtitleSession() {
-    if (!this.settings?.rememberSubtitles || !this.videoId || !this.fileTrack?.originalFile) return;
+    if (!this.dataConsent || !this.settings?.rememberSubtitles || !this.videoId || !this.fileTrack?.originalFile) return;
     const videoId = this.videoId;
     const file = this.fileTrack.originalFile;
     const source = this.activeSource;
     const work = async () => {
-      if (this.disposed || this.videoId !== videoId || !this.settings.rememberSubtitles) return;
+      if (this.disposed || !this.dataConsent || this.videoId !== videoId || !this.settings.rememberSubtitles) return;
       const response = await this.sendBackground("SUBTITLE_SESSION_SAVE", { videoId, file, source });
-      if (this.disposed || this.videoId !== videoId || !this.settings.rememberSubtitles) return;
+      if (this.disposed || !this.dataConsent || this.videoId !== videoId || !this.settings.rememberSubtitles) return;
       const notice = (response?.supported && !response.saved) || response?.ok === false
-        ? "Не удалось сохранить субтитры для обновления страницы. Текущий файл продолжит работать."
+        ? uiMessage("m206")
         : "";
       if (notice !== this.subtitleStorageNotice) {
         this.subtitleStorageNotice = notice;
@@ -858,14 +950,14 @@ class YouTubeController {
   }
 
   async restoreSubtitleSession(videoId) {
-    if (!videoId) return;
+    if (!this.dataConsent || !videoId) return;
     const intent = this.subtitleIntent ?? 0;
-    const current = () => !this.disposed && this.settings.rememberSubtitles && this.videoId === videoId &&
+    const current = () => !this.disposed && this.dataConsent && this.settings.rememberSubtitles && this.videoId === videoId &&
       this.readVideoId() === videoId && (this.subtitleIntent ?? 0) === intent;
     const response = await this.sendBackground("SUBTITLE_SESSION_RESTORE", { videoId });
     if (!current()) return;
     if (response?.invalid || response?.ok === false && !response?.stale) {
-      this.subtitleStorageNotice = "Не удалось восстановить сохранённые субтитры. Выберите файл заново.";
+      this.subtitleStorageNotice = uiMessage("m207");
       this.pushState();
       return;
     }
@@ -877,14 +969,14 @@ class YouTubeController {
     if (!imported.ok) {
       await this.sendBackground("SUBTITLE_SESSION_DISCARD", { videoId });
       if (!current()) return;
-      this.subtitleStorageNotice = "Не удалось восстановить файл субтитров. Выберите файл заново.";
+      this.subtitleStorageNotice = uiMessage("m208");
       this.pushState();
       return;
     }
     if (record.source === "file") {
       const selected = await this.selectSubtitleSource("file", { restoring: true });
       if (!selected.ok && current()) {
-        this.subtitleStorageNotice = "Файл восстановлен, но не удалось выбрать его для озвучки.";
+        this.subtitleStorageNotice = uiMessage("m209");
         this.pushState();
       }
     }
@@ -903,11 +995,12 @@ class YouTubeController {
     return {
       contentScriptStateVersion: CONTENT_SCRIPT_STATE_VERSION,
       videoFound: hasVideo,
+      dataConsentGranted: this.dataConsent,
       bridgeReady: this.bridgeReady,
       videoId: this.videoId,
       videoDuration: this.videoMetadataId === this.videoId && this.video?.readyState >= 1 && Number.isFinite(this.video.duration)
         ? this.video.duration : null,
-      videoTitle: (document.querySelector("h1.ytd-watch-metadata")?.textContent ?? "").trim(),
+      videoTitle: this.dataConsent ? (document.querySelector("h1.ytd-watch-metadata")?.textContent ?? "").trim() : "",
       videoPlaying: Boolean(this.video && !this.video.paused && !this.video.ended),
       userPaused: this.userPaused,
       source: this.activeSource,
@@ -917,6 +1010,7 @@ class YouTubeController {
       subtitleSourceNeedsCaptions: this.subtitleSourceNeedsCaptions === true && !trackAvailable,
       subtitlesFound: trackAvailable,
       subtitlesVisible: this.captionsVisible,
+      reloadYouTubeRequired: this.reloadYouTubeRequired,
       trackFound: trackAvailable,
       trackPending: this.activeSource === "youtube" && this.trackPending,
       trackLabel: this.activeTrackLabel,
@@ -950,7 +1044,7 @@ class YouTubeController {
   }
 
   pushState() {
-    if (this.disposed) return;
+    if (this.disposed || !this.dataConsent) return;
     this.voiceResume?.kick();
     this.syncBufferWaitIndicator();
     const state = this.snapshot();
@@ -961,6 +1055,7 @@ class YouTubeController {
   }
 
   syncPage() {
+    if (!this.dataConsent) return;
     const id = this.readVideoId();
     const video = this.findVideo();
     const changedVideo = id !== this.videoId;
@@ -1019,6 +1114,7 @@ class YouTubeController {
   }
 
   resetPage(id, video) {
+    this.clearYouTubeReloadHint();
     this.subtitleSourceNeedsCaptions = false;
     const oldVideoId = this.videoId;
     this.cancelVoiceResume(false);
@@ -1027,10 +1123,10 @@ class YouTubeController {
       if (id) this.clearVoiceIntent(oldVideoId);
     }
     this.subtitleRestoreGeneration = (this.subtitleRestoreGeneration ?? 0) + 1;
-    this.subtitleRestorePending = Boolean(id && this.settings.rememberSubtitles);
+    this.subtitleRestorePending = Boolean(this.dataConsent && id && this.settings.rememberSubtitles);
     this.subtitleStorageNotice = "";
     if (this.voicePreview && (this.voicePreview.videoId !== id || this.voicePreview.video !== video)) {
-      void this.cancelVoicePreview(this.voicePreview.token, { resume: false, message: "Проверка остановлена: открылось другое видео." });
+      void this.cancelVoicePreview(this.voicePreview.token, { resume: false, message: uiMessage("m210") });
     }
     this.clearVoiceWork();
     this.seekCompletePending = false;
@@ -1072,15 +1168,18 @@ class YouTubeController {
     this.error = "";
     this.lagWarning.reset();
     this.pushState();
-    if (id && !video && this.settings.rememberSubtitles) {
+    if (id && !video && this.dataConsent && this.settings.rememberSubtitles) {
       void this.sendBackground("SUBTITLE_SESSION_CHECK_VIDEO", { videoId: id });
     }
     if (this.subtitleRestorePending && video) this.beginSubtitleRestore(id);
-    if (id && !this.enabled) void this.lookupVoiceIntent(id).catch(error => console.error("SubVo: voice restore lookup failed", error));
+    if (id && !this.enabled && (this.restoreVoiceAfterConsent || this.consentPreviouslyGranted)) {
+      void this.lookupVoiceIntent(id).catch(error => console.error("SubVo: voice restore lookup failed", error));
+    }
+    this.restoreVoiceAfterConsent = false;
   }
 
   beginSubtitleRestore(id) {
-    if (!this.subtitleRestorePending || this.subtitleRestoreRunning === this.subtitleRestoreGeneration) return;
+    if (!this.dataConsent || !this.subtitleRestorePending || this.subtitleRestoreRunning === this.subtitleRestoreGeneration) return;
     const generation = this.subtitleRestoreGeneration;
     this.subtitleRestoreRunning = generation;
     void this.restoreSubtitleSession(id)
@@ -1164,10 +1263,65 @@ class YouTubeController {
   checkCaptionButton() {
     const button = document.querySelector("#movie_player .ytp-subtitles-button");
     const visible = readCaptionVisibility(button);
-    if (visible === null || this.youtubeCaptionsVisible === visible) return;
+    if (visible === null) {
+      const changed = this.youtubeCaptionsVisible !== null;
+      this.youtubeCaptionsVisible = null;
+      this.clearYouTubeReloadHint();
+      if (changed) this.pushState();
+      return;
+    }
+    if (this.youtubeCaptionsVisible === visible) {
+      this.scheduleYouTubeReloadHint();
+      return;
+    }
     this.youtubeCaptionsVisible = visible;
     if (visible) this.subtitleSourceNeedsCaptions = false;
+    this.scheduleYouTubeReloadHint();
     this.pushState();
+  }
+
+  clearYouTubeReloadHint() {
+    if (this.reloadYouTubeHintTimer !== null) clearTimeout(this.reloadYouTubeHintTimer);
+    this.reloadYouTubeHintTimer = null;
+    this.reloadYouTubeRequired = false;
+  }
+
+  scheduleYouTubeReloadHint() {
+    const canOffer = shouldOfferSubtitleReloadHint({
+      dataConsentGranted: this.dataConsent,
+      supportedPage: isSupportedYouTubeUrl(location.href),
+      videoFound: Boolean(this.video && this.videoId),
+      videoId: this.videoId,
+      source: this.activeSource,
+      bridgeReady: this.bridgeReady,
+      subtitlesVisible: this.youtubeCaptionsVisible,
+      trackFound: this.activeTrackAvailable,
+      trackPending: this.trackPending,
+      error: this.error
+    });
+    if (!canOffer) {
+      this.clearYouTubeReloadHint();
+      return;
+    }
+    if (this.reloadYouTubeRequired || this.reloadYouTubeHintTimer !== null) return;
+    const expectedVideoId = this.videoId;
+    this.reloadYouTubeHintTimer = setTimeout(() => {
+      this.reloadYouTubeHintTimer = null;
+      if (expectedVideoId !== this.videoId || !shouldOfferSubtitleReloadHint({
+        dataConsentGranted: this.dataConsent,
+        supportedPage: isSupportedYouTubeUrl(location.href),
+        videoFound: Boolean(this.video && this.videoId),
+        videoId: this.videoId,
+        source: this.activeSource,
+        bridgeReady: this.bridgeReady,
+        subtitlesVisible: this.youtubeCaptionsVisible,
+        trackFound: this.activeTrackAvailable,
+        trackPending: this.trackPending,
+        error: this.error
+      })) return;
+      this.reloadYouTubeRequired = true;
+      this.pushState();
+    }, 1800);
   }
 
   onPageMessage(event) {
@@ -1176,16 +1330,20 @@ class YouTubeController {
     if (
       data?.channel === bridgeChannel &&
       data.marker === "subvo-local" &&
-      data.type === "BRIDGE_READY"
+      data.type === "BRIDGE_READY" && this.dataConsent &&
+      data.consentVersion === SUBTITLE_DATA_CONSENT_VERSION
     ) {
       this.bridgeReady = true;
       clearTimeout(this.bridgeCheckTimer);
-      if (this.error.startsWith("Не подключился скрипт чтения дорожки YouTube.")) this.error = "";
+      if (messageKey(this.error) === "m174") this.error = "";
+      this.checkCaptionButton();
+      this.scheduleYouTubeReloadHint();
       this.pushState();
       return;
     }
     if (
       !data || typeof data !== "object" ||
+      !this.dataConsent ||
       data.channel !== bridgeChannel || data.marker !== "subvo-local" ||
       !["TRACK_REQUESTED", "TIMED_TEXT", "TIMED_TEXT_ERROR"].includes(data.type) ||
       data.videoId !== this.readVideoId() ||
@@ -1205,6 +1363,7 @@ class YouTubeController {
   }
 
   beginTrackRequest(data) {
+    this.clearYouTubeReloadHint();
     if (data.requestId <= this.latestTimedTextRequestId) return;
     this.latestTimedTextRequestId = data.requestId;
     const requestedKey = data.trackKey;
@@ -1290,7 +1449,7 @@ class YouTubeController {
   }
 
   acceptCaptions(data) {
-    if (
+    if (!this.dataConsent ||
       data.requestId !== this.latestTimedTextRequestId ||
       (this.trackPending && data.trackKey !== this.pendingTrackKey) ||
       (!this.trackPending && data.trackKey !== this.trackKey)
@@ -1302,9 +1461,9 @@ class YouTubeController {
       sourceParsed = parseCaptions(data.payload, data.format, { retainSourceText: true, preserveDuplicates: true });
     } catch (error) {
       const message = String(error?.message ?? "");
-      const code = /HTML/i.test(message)
+      const code = messageKey(message) === "m326"
         ? "html"
-        : /формат .*не поддерживается/i.test(message)
+        : ["m241", "m328"].includes(messageKey(message))
           ? "unsupported"
           : "parse";
       if (this.trackPending) {
@@ -1318,7 +1477,7 @@ class YouTubeController {
       }
       if (this.activeSource === "youtube") {
         this.error = code === "parse"
-          ? "Не удалось разобрать ответ субтитров YouTube. Возможно, формат повреждён или не поддерживается."
+          ? uiMessage("m212")
           : timedTextFailureMessage({ code });
       }
       this.pushState();
@@ -1439,6 +1598,7 @@ class YouTubeController {
   }
 
   async lookupVoiceIntent(videoId) {
+    if (!this.dataConsent) return;
     const generation = this.voiceResumeLookupGeneration = (this.voiceResumeLookupGeneration ?? 0) + 1;
     const response = await this.sendBackground("VOICE_INTENT_GET", { videoId });
     if (this.disposed || generation !== this.voiceResumeLookupGeneration || this.enabled ||
@@ -1452,6 +1612,7 @@ class YouTubeController {
   }
 
   async checkVoiceResume(intent) {
+    if (!this.dataConsent) return "failed";
     if (this.disposed || this.videoId !== intent.videoId || this.readVideoId() !== intent.videoId) return "failed";
     if (!this.settingsLoaded || !this.video || this.video.isConnected === false ||
       this.video.readyState < 1 || this.subtitleRestorePending) return "wait";
@@ -1473,7 +1634,7 @@ class YouTubeController {
   }
 
   finishVoiceResume(intent) {
-    if (this.disposed || this.videoId !== intent.videoId || this.readVideoId() !== intent.videoId ||
+    if (!this.dataConsent || this.disposed || this.videoId !== intent.videoId || this.readVideoId() !== intent.videoId ||
       this.activeSource !== intent.source || !this.activeTrackAvailable || !this.video) return;
     this.enabled = true;
     this.userPaused = Boolean(this.video.paused);
@@ -1492,19 +1653,20 @@ class YouTubeController {
   }
 
   async enable() {
+    if (!this.dataConsent) return { ok: false, consentRequired: true, error: SUBTITLE_DATA_CONSENT_MESSAGE };
     this.syncPage();
     this.cancelVoiceResume(true);
     if (!this.video || !this.videoId) {
-      this.error = "Откройте видео YouTube в формате youtube.com/watch.";
+      this.error = uiMessage("m215");
       this.pushState();
       return { ok: false, error: this.error };
     }
     if (!this.activeTrackAvailable) {
       this.error = this.activeSource === "file"
-        ? "Загрузите корректный файл субтитров для этого видео."
+        ? uiMessage("m216")
         : this.trackPending
-          ? "Дорожка YouTube ещё загружается. Подождите завершения загрузки."
-          : "Сначала выберите дорожку в YouTube и дождитесь загрузки её данных.";
+          ? uiMessage("m217")
+          : uiMessage("m218");
       this.pushState();
       return { ok: false, error: this.error };
     }
@@ -1564,6 +1726,7 @@ class YouTubeController {
   }
 
   startFreshSession() {
+    if (!this.dataConsent) return;
     if (this.sessionActive || this.subtitleRestorePending || !this.enabled || !this.video || !this.activeTrackAvailable) return;
     this.clearSpeechPosition();
     this.error = "";
@@ -1594,7 +1757,7 @@ class YouTubeController {
       .then((result) => {
         if (!this.sessionActive || this.sessionId !== sessionId || this.generation !== generation) return;
         if (result?.ok === false) {
-          this.error = result.error || "Не удалось запустить очередь Piper.";
+          this.error = result.error || uiMessage("m219");
           this.enabled = false;
           this.sessionActive = false;
           this.cancelVoiceResume(true);
@@ -1607,7 +1770,7 @@ class YouTubeController {
       })
       .catch((error) => {
         if (this.sessionId !== sessionId || this.generation !== generation) return;
-        this.error = String(error?.message ?? "Не удалось запустить очередь Piper.");
+        this.error = String(error?.message ?? uiMessage("m219"));
         this.enabled = false;
         this.sessionActive = false;
         this.cancelVoiceResume(true);
@@ -1649,7 +1812,7 @@ class YouTubeController {
     }).then((result) => {
       if (!this.sessionActive || this.sessionId !== sessionId || this.generation !== generation) return;
       if (result?.ok === false) {
-        this.error = result.error || "Не удалось сбросить очередь Piper.";
+        this.error = result.error || uiMessage("m221");
         this.pushState();
         return;
       }
@@ -1658,7 +1821,7 @@ class YouTubeController {
       this.queueMore();
     }).catch((error) => {
       if (this.sessionId === sessionId && this.generation === generation) {
-        this.error = String(error?.message ?? "Не удалось сбросить очередь Piper.");
+        this.error = String(error?.message ?? uiMessage("m221"));
         this.pushState();
       }
     });
@@ -1691,6 +1854,7 @@ class YouTubeController {
   }
 
   queueMore() {
+    if (!this.dataConsent) return;
     if (this.userPaused && this.pausePreparationPending) return;
     if (!canDispatchSubtitleQueue({
       sessionActive: this.sessionActive,
@@ -1742,12 +1906,12 @@ class YouTubeController {
         this.lastQueuedId = cues[accepted - 1].id;
       }
       if (result?.ok === false) {
-        this.error = result.error || "Не удалось передать фразы в очередь Piper.";
+        this.error = result.error || uiMessage("m223");
       }
       this.pushState();
     }).catch((error) => {
       if (this.sessionId === sessionId && this.generation === generation) {
-        this.error = String(error?.message ?? "Не удалось передать фразы в очередь Piper.");
+        this.error = String(error?.message ?? uiMessage("m223"));
         this.pushState();
       }
     }).finally(() => {
@@ -1864,12 +2028,12 @@ class YouTubeController {
         this.synthesizing = false;
         this.speaking = false;
       }
-      if (!this.sessionReady) this.error = result.error || "Не удалось сохранить готовую очередь после перемотки.";
+      if (!this.sessionReady) this.error = result.error || uiMessage("m225");
       if (!this.seeking) this.queueMore();
       this.pushState();
     }).catch((error) => {
       if (this.sessionId === sessionId && this.generation === generation) {
-        this.error = String(error?.message ?? "Не удалось сохранить готовую очередь после перемотки.");
+        this.error = String(error?.message ?? uiMessage("m225"));
         this.pushState();
       }
     });
@@ -1900,7 +2064,7 @@ class YouTubeController {
       if (!this.sessionActive || this.sessionId !== sessionId || this.generation !== generation) return;
       this.seekCompletePending = false;
       this.sessionReady = result?.ok !== false;
-      if (!this.sessionReady) this.error = result.error || "Не удалось применить позицию перемотки.";
+      if (!this.sessionReady) this.error = result.error || uiMessage("m227");
       else {
         if (Number.isFinite(Number(result?.readyCount))) {
           this.queueCount = Math.max(0, Number(result.readyCount));
@@ -1932,7 +2096,7 @@ class YouTubeController {
     }).catch((error) => {
       if (this.sessionId === sessionId && this.generation === generation) {
         this.seekCompletePending = false;
-        this.error = String(error?.message ?? "Не удалось применить позицию перемотки.");
+        this.error = String(error?.message ?? uiMessage("m227"));
         this.pushState();
       }
     });
@@ -1957,7 +2121,7 @@ class YouTubeController {
 
   onEnded() {
     this.disable();
-    this.error = "Видео завершено.";
+    this.error = uiMessage("m229");
     this.pushState();
   }
 
@@ -1966,7 +2130,7 @@ class YouTubeController {
     this.seekCompletePending = false;
     this.ducking.restore();
     this.playbackRate.restore();
-    this.error = "YouTube не смог воспроизвести видео. Проверьте подключение и попробуйте снова.";
+    this.error = uiMessage("m230");
     if (this.sessionActive) {
       void this.sendOffscreen("SESSION_DISABLE", { sessionId: this.sessionId });
       this.sessionActive = false;
@@ -1976,7 +2140,7 @@ class YouTubeController {
   }
 
   sendTick(pauseReason = "") {
-    if (!this.sessionActive || !this.video) return;
+    if (!this.dataConsent || !this.sessionActive || !this.video) return;
     const sessionId = this.sessionId;
     const generation = this.generation;
     const tickId = ++this.tickSequence;
@@ -2003,13 +2167,13 @@ class YouTubeController {
       this.latestTickResponse = tickId;
       if (result?.ok === false) {
         if (result.code === "NO_SESSION" && this.enabled && this.video && !this.userPaused) {
-          this.error = "Аудиоконтекст Piper перезапустился. Очередь восстанавливается с текущей позиции.";
+          this.error = uiMessage("m231");
           this.sessionActive = false;
           this.pushState();
           this.startFreshSession();
           return;
         }
-        this.error = result.error || "Не удалось передать состояние видео в Piper.";
+        this.error = result.error || uiMessage("m232");
         this.pushState();
         return;
       }
@@ -2031,7 +2195,7 @@ class YouTubeController {
       }
     }).catch((error) => {
       if (this.sessionId === sessionId && this.generation === generation) {
-        this.error = String(error?.message ?? "Не удалось передать состояние видео в Piper.");
+        this.error = String(error?.message ?? uiMessage("m232"));
         this.pushState();
       }
     });
@@ -2105,8 +2269,8 @@ class YouTubeController {
         this.pauseOwner = "error";
         this.error =
           error?.name === "NotAllowedError"
-            ? "Браузер заблокировал продолжение видео. Нажмите Play в плеере."
-            : "Не удалось продолжить видео. Нажмите Play в плеере.";
+            ? uiMessage("m234")
+            : uiMessage("m235");
         this.pushState();
       });
     }
@@ -2148,13 +2312,14 @@ class YouTubeController {
   async dispose() {
     if (this.disposed) return;
     this.disposed = true;
+    this.clearYouTubeReloadHint();
     this.cancelVoiceResume(false);
     this.lagWarning.dispose();
     if (this.voicePreview) {
       const preview = this.voicePreview;
       preview.allowResume = false;
       preview.userIntentChanged = true;
-      preview.cancelResolve?.({ ok: false, cancelled: true, error: "Вкладка закрыта." });
+      preview.cancelResolve?.({ ok: false, cancelled: true, error: uiMessage("m236") });
       await this.sendOffscreen("VOICE_PREVIEW_CANCEL", { token: preview.token });
       await this.finishVoicePreview(preview);
     }

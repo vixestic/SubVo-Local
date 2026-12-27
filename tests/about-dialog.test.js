@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
 const [html, css, script, build] = await Promise.all([
-  readFile(new URL("../popup/popup.html", import.meta.url), "utf8"),
+  readFile(new URL("../popup/popup.html", import.meta.url), "utf8").then(html => html.replace(/<span data-i18n="[^"]+">([^<]*)<\/span>/g, "$1").replace(/ data-i18n(?:-[a-z-]+)?="[^"]+"/g, "")),
   readFile(new URL("../popup/popup.css", import.meta.url), "utf8"),
   readFile(new URL("../popup/popup.js", import.meta.url), "utf8"),
   readFile(new URL("../scripts/build.mjs", import.meta.url), "utf8")
@@ -20,7 +20,7 @@ test("about dialog is accessible, compact, and separate from export", () => {
   assert.match(html, /id="about-dialog-close"[^>]*aria-label="Закрыть окно «О проекте»"/);
   assert.match(html, /id="about-version"/);
   assert.match(html, /Локальная озвучка видео YouTube/);
-  assert.match(html, /Автор: <strong>Vixestic<\/strong>/);
+  assert.match(html, /Автор:\s*<strong>Vixestic<\/strong>/);
   assert.match(html, /GPL-3\.0-only/);
 
   const tabs = [...html.matchAll(/<button id="tab-(home|settings|stats)"/g)].map((match) => match[1]);

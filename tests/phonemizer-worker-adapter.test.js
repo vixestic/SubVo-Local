@@ -5,10 +5,10 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
+import { build } from "esbuild";
 import vm from "node:vm";
 
-const workerSource = fs.readFileSync(new URL("../src/offscreen/phonemizer-worker.js", import.meta.url), "utf8");
+const workerSource = (await build({ entryPoints: ["src/offscreen/phonemizer-worker.js"], bundle: true, write: false, format: "iife" })).outputFiles[0].text;
 
 async function runWorker(factory, data = { text: "Привет.", voice: "ru" }) {
   let listener;
@@ -28,10 +28,11 @@ test("phonemizer uses the experimental C ABI when present", async () => {
   let args;
   const result = await runWorker(async () => ({
     _subvo_phonemize() {},
-    ccall(...values) { args = values; return '{"phoneme_ids":[1,0,2]}'; }
+    ccall(...values) { args = values; return '{"phoneme_ids":[1,0,2],"phonemes":[97]}'; }
   }));
   assert.equal(result.type, "PHONEMES");
   assert.equal(JSON.stringify(result.ids), "[1,0,2]");
+  assert.equal(JSON.stringify(result.phonemes), "[97]");
   assert.equal(JSON.stringify(args), '["subvo_phonemize","string",["string","string"],["Привет.","ru"]]');
 });
 

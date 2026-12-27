@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Additional terms: see LICENSES/SUBVO-ADDITIONAL-TERMS.md in the project root.
  */
+import { message as uiMessage, messageKey } from "./ui-message.js";
 // Ukrainian TTS Medium uses text codepoints instead of eSpeak phonemes.
 const SMALL = ["нуль","один","два","три","чотири","п’ять","шість","сім","вісім","дев’ять",
   "десять","одинадцять","дванадцять","тринадцять","чотирнадцять","п’ятнадцять",
@@ -63,7 +64,7 @@ function expandUkrainianText(text) {
 
 export function textToPiperIds(text, map) {
   if (!Array.isArray(map?.["^"]) || !Array.isArray(map?.["_"]) || !Array.isArray(map?.["$"]) || !Array.isArray(map?.[" "]))
-    throw new Error("Некорректная карта символов Piper.");
+    throw new Error(uiMessage("m341"));
   const normalized = expandUkrainianText(text).normalize("NFD");
   const ids = [...map["^"], ...map["_"]];
   let previousSpace = true;

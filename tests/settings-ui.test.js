@@ -7,7 +7,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 const [html, css, script, icons, build] = await Promise.all([
-  readFile(new URL("../popup/popup.html", import.meta.url), "utf8"),
+  readFile(new URL("../popup/popup.html", import.meta.url), "utf8").then(html => html.replace(/<span data-i18n="[^"]+">([^<]*)<\/span>/g, "$1").replace(/ data-i18n(?:-[a-z-]+)?="[^"]+"/g, "")),
   readFile(new URL("../popup/popup.css", import.meta.url), "utf8"),
   readFile(new URL("../popup/popup.js", import.meta.url), "utf8"),
   readFile(new URL("../assets/icons/settings.svg", import.meta.url), "utf8"),
@@ -43,6 +43,7 @@ test("tabs keep equal content height, while hidden notices release their footer 
   assert.match(css, /overflow-x:\s*hidden/);
   assert.match(css, /\.settings-reset \.text-action[^}]*min-height:\s*30px[^}]*border:\s*0/s);
   assert.ok(html.indexOf('class="settings-reset"') > html.indexOf('aria-labelledby="settings-appearance-title"'));
+  assert.match(html, /id="data-consent-revoke"[^>]*>Отозвать согласие на обработку данных/);
   assert.ok(html.indexOf('id="reset-settings"') < html.indexOf('class="privacy-note"'));
   assert.match(css, /\.settings-reset \{[^}]*justify-content:\s*center/);
   assert.match(css, /\.settings-group\[aria-labelledby="settings-appearance-title"\] \{[^}]*margin-bottom:\s*5px/);
@@ -61,10 +62,10 @@ test("accent palette uses named keyboard-operable radio swatches", () => {
   assert.match(html, /<fieldset id="accent-color" class="accent-palette" aria-label="Акцентный цвет"><\/fieldset>/);
   assert.match(html, /id="accent-color-name" class="accent-current"/);
   assert.match(script, /input\.type = "radio"/);
-  assert.match(script, /input\.setAttribute\("aria-label", label\)/);
-  assert.match(script, /swatch\.title = label/);
+  assert.match(script, /input\.setAttribute\("aria-label", t\(`accent\.\$\{id\}`\)\)/);
+  assert.match(script, /swatch\.title = t\(`accent\.\$\{id\}`\)/);
   assert.match(script, /radio\.checked = radio\.value === settings\.accentColor/);
-  assert.match(script, /accent-color-name"\)\.textContent = ACCENT_THEMES\[settings\.accentColor\]/);
+  assert.match(script, /accent-color-name"\)\.textContent = t\(`accent\.\$\{settings\.accentColor\}`\)/);
   assert.match(css, /\.accent-radio:checked \+ \.accent-dot \+ \.accent-check/);
   assert.match(css, /\.accent-radio:focus-visible \+ \.accent-dot/);
   assert.match(css, /\.state-good \{ background: var\(--success\); \}/);

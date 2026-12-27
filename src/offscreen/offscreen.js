@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Additional terms: see LICENSES/SUBVO-ADDITIONAL-TERMS.md in the project root.
  */
+import { message as uiMessage, messageKey } from "../shared/ui-message.js";
 import { DEFAULT_VOICE_ID, getVoiceModel, getVoicePreviewText, isBufferSize, LIMITS, MESSAGE, VOICE_MODELS, normalizePlaybackRate, normalizeSettings, normalizePiperLengthScale } from "../shared/protocol.js";
 import { PcmQueue, pcmCacheKey } from "../audio/pcm-queue.js";
 import { AudioContextGate } from "../audio/audio-context-gate.js";
@@ -10,6 +11,7 @@ import { scheduleSpeechEnvelope } from "../audio/speech-envelope.js";
 import { scheduleSpeechVolume } from "../audio/speech-volume.js";
 import { audioOffsetForCue } from "../audio/seek-offset.js";
 import { earliestScheduledCue, shouldPauseForBuffer } from "../sync/timeline.js";
+import { hasSubtitleDataConsent, SUBTITLE_DATA_CONSENT_MESSAGE } from "../shared/data-consent.js";
 import {
   choosePiperLengthScaleForMeasuredPcm,
   choosePiperLengthScaleForCue,
@@ -22,6 +24,23 @@ const MAX_PCM_SPEED_CORRECTIONS = 2;
 
 function emptyModelState(model, status = "checking") {
   return { status, loaded: 0, total: model.sizeBytes, percent: 0 };
+}
+
+function sameConsentToken(record, token) {
+  return Boolean(record && token && record.version === token.version && record.acceptedAt === token.acceptedAt);
+}
+
+function throwIfAborted(signal) {
+  if (!signal?.aborted) return;
+  const error = new Error(uiMessage("m246"));
+  error.name = "AbortError";
+  throw error;
+}
+
+function consentRevokedError() {
+  const error = new Error(SUBTITLE_DATA_CONSENT_MESSAGE);
+  error.name = "ConsentRevokedError";
+  return error;
 }
 
 class OffscreenRuntime {
@@ -43,6 +62,7 @@ class OffscreenRuntime {
     );
     this.modelCheckPromises = new Map();
     this.downloadPromises = new Map();
+    this.downloadControllers = new Map();
     this.deletingModels = new Set();
     this.secondsPerSpeechUnit = new Map();
     this.worker = null;
@@ -71,7 +91,7 @@ class OffscreenRuntime {
         .then((result) => sendResponse(result))
         .catch((error) => {
           const text = error?.name === "QuotaExceededError"
-            ? "Недостаточно места для загрузки модели Piper."
+            ? uiMessage("m247")
             : String(error?.message ?? error).slice(0, 360);
           const voiceId = getVoiceModel(message?.payload?.voiceId ?? this.session?.voiceId).id;
           if (["MODEL_DOWNLOAD", "GET_MODEL_STATE", "SESSION_START", "SESSION_RESET"].includes(message?.type)) {
@@ -150,7 +170,7 @@ class OffscreenRuntime {
     const text =
       typeof message === "string" && message.length <= 360
         ? message
-        : "Piper не смог подготовить фразу. Выключите и снова включите озвучку.";
+        : uiMessage("m248");
     if (errorKind === "synthesis") this.synthesisError = { text, id: (this.errorSequence = (this.errorSequence ?? 0) + 1) };
     this.publish(MESSAGE.ERROR, { error: text, errorKind, errorId: this.synthesisError?.id });
   }
@@ -168,13 +188,51 @@ class OffscreenRuntime {
     return nextState;
   }
 
+  async readDataConsent() {
+    let response;
+    try {
+      response = await chrome.runtime.sendMessage({ scope, target: "background", type: "DATA_CONSENT_CHECK" });
+    } catch {
+      // Offscreen documents only have runtime; storage is read by the service worker.
+    }
+    if (response?.ok === true) {
+      if (response.consentToken === null) return null;
+      if (hasSubtitleDataConsent(response.consentToken)) return response.consentToken;
+    }
+    throw new Error(uiMessage("m249"));
+  }
+
+  async assertDownloadAllowed(signal, consentToken) {
+    throwIfAborted(signal);
+    const record = await this.readDataConsent();
+    throwIfAborted(signal);
+    if (!hasSubtitleDataConsent(record) || (consentToken && !sameConsentToken(record, consentToken))) {
+      throw consentRevokedError();
+    }
+    return record;
+  }
+
+  async cancelModelDownloads(consentToken = null) {
+    const pending = [];
+    for (const [voiceId, controller] of this.downloadControllers) {
+      if (consentToken && controller.consentToken && !sameConsentToken(controller.consentToken, consentToken)) continue;
+      controller.abort();
+      const promise = this.downloadPromises.get(voiceId);
+      if (promise) pending.push(promise);
+    }
+    await Promise.allSettled(pending);
+    return { ok: true, cancelled: pending.length };
+  }
+
   async handle(message) {
     const payload = message.payload ?? {};
     switch (message.type) {
       case "PING":
         return { ok: true, runtimeReady: true };
       case "MODEL_DOWNLOAD":
-        return this.downloadModel(payload.voiceId);
+        return this.downloadModel(payload.voiceId, payload.consentToken);
+      case "MODEL_DOWNLOADS_CANCEL":
+        return this.cancelModelDownloads(payload.consentToken);
       case "MODEL_DELETE":
         return this.deleteModel(payload.voiceId);
       case "GET_MODEL_STATE":
@@ -207,7 +265,7 @@ class OffscreenRuntime {
           return {
             ok: false,
             code: "NO_SESSION",
-            error: "Offscreen-контекст Piper потерял сессию. Она будет восстановлена с текущей позиции."
+            error: uiMessage("m250")
           };
         }
         return {
@@ -271,34 +329,63 @@ class OffscreenRuntime {
         ? this.setModelState(model.id, { status: "ready", loaded: file.size, total: model.sizeBytes, percent: 100 })
         : this.setModelState(model.id, {
             ...emptyModelState(model, "error"),
-            error: "Контрольная сумма сохранённой модели не совпала. Повторите загрузку."
+            error: uiMessage("m251")
           });
     } catch {
       return this.setModelState(model.id, emptyModelState(model, "not_loaded"));
     }
   }
 
-  downloadModel(voiceId) {
+  downloadModel(voiceId, expectedConsentToken = null) {
     const model = getVoiceModel(voiceId);
     if (this.deletingModels.has(model.id)) {
-      return Promise.reject(new Error("Дождитесь завершения удаления модели и повторите загрузку."));
+      return Promise.reject(new Error(uiMessage("m252")));
     }
     const existing = this.downloadPromises.get(model.id);
-    if (existing) return existing;
+    if (existing) {
+      const existingController = this.downloadControllers.get(model.id);
+      if (existingController?.signal.aborted ||
+          (expectedConsentToken && !sameConsentToken(existingController?.consentToken, expectedConsentToken))) {
+        existingController?.abort();
+        return existing.catch(() => {}).then(() => this.downloadModel(model.id, expectedConsentToken));
+      }
+      return existing;
+    }
+    const controller = new AbortController();
+    controller.consentToken = expectedConsentToken;
+    this.downloadControllers.set(model.id, controller);
     const promise = (async () => {
+      const consent = await this.readDataConsent();
+      throwIfAborted(controller.signal);
+      if (!hasSubtitleDataConsent(consent) ||
+          (expectedConsentToken && !sameConsentToken(consent, expectedConsentToken))) {
+        return { ok: false, consentRequired: true, error: SUBTITLE_DATA_CONSENT_MESSAGE };
+      }
+      controller.consentToken = { version: consent.version, acceptedAt: consent.acceptedAt };
+      throwIfAborted(controller.signal);
       const localState = await this.checkStoredModel(model.id);
+      await this.assertDownloadAllowed(controller.signal, controller.consentToken);
       if (localState.status === "ready") {
         if (this.session?.enabled && this.session.voiceId === model.id && (!this.session.userPaused || this.session.prepareWhilePaused)) {
+          await this.assertDownloadAllowed(controller.signal, controller.consentToken);
           await this.ensureWorker(model.id);
-          this.pumpSynthesis();
+          await this.assertDownloadAllowed(controller.signal, controller.consentToken);
+          if (this.session?.enabled && this.session.voiceId === model.id) this.pumpSynthesis();
         }
         return localState;
       }
-      return this.downloadModelFile(model.id);
+      return this.downloadModelFile(model.id, controller.signal, controller.consentToken);
     })()
       .catch((error) => {
+        if (controller.signal.aborted || error?.name === "AbortError" || error?.name === "ConsentRevokedError") {
+          const current = this.getModelStateSync(model.id);
+          const modelState = current.status === "ready"
+            ? current
+            : this.setModelState(model.id, emptyModelState(model, "not_loaded"));
+          return { ok: false, cancelled: true, modelState };
+        }
         const text = error?.name === "QuotaExceededError"
-          ? "Недостаточно места для загрузки модели Piper."
+          ? uiMessage("m247")
           : String(error?.message ?? error).slice(0, 360);
         const state = this.setModelState(model.id, {
           ...emptyModelState(model, "error"),
@@ -310,7 +397,8 @@ class OffscreenRuntime {
         throw error;
       })
       .finally(() => {
-        this.downloadPromises.delete(model.id);
+        if (this.downloadPromises.get(model.id) === promise) this.downloadPromises.delete(model.id);
+        if (this.downloadControllers.get(model.id) === controller) this.downloadControllers.delete(model.id);
       });
     this.downloadPromises.set(model.id, promise);
     return promise;
@@ -318,17 +406,17 @@ class OffscreenRuntime {
 
   async deleteModel(voiceId) {
     const model = VOICE_MODELS[String(voiceId)];
-    if (!model) return { ok: false, error: "Неизвестная модель Piper." };
+    if (!model) return { ok: false, error: uiMessage("m254") };
     if (this.deletingModels.has(model.id)) {
-      return { ok: false, error: "Удаление этой модели уже выполняется." };
+      return { ok: false, error: uiMessage("m255") };
     }
     if (this.downloadPromises.has(model.id)) {
-      return { ok: false, error: "Дождитесь завершения загрузки модели." };
+      return { ok: false, error: uiMessage("m256") };
     }
     if (this.voicePreview?.voiceId === model.id ||
       (this.session?.enabled && this.session.voiceId === model.id) ||
       (this.synthesizing && this.workerVoiceId === model.id)) {
-      return { ok: false, error: "Эта модель используется озвучкой. Выберите другой голос и остановите её перед удалением." };
+      return { ok: false, error: uiMessage("m257") };
     }
 
     this.deletingModels.add(model.id);
@@ -355,7 +443,7 @@ class OffscreenRuntime {
     } catch {
       const state = this.setModelState(model.id, {
         ...emptyModelState(model, "error"),
-        error: "Не удалось удалить файлы модели. Закройте озвучку и повторите попытку."
+        error: uiMessage("m258")
       });
       return { ok: false, error: state.error, modelState: state };
     } finally {
@@ -363,8 +451,9 @@ class OffscreenRuntime {
     }
   }
 
-  async downloadModelFile(voiceId) {
+  async downloadModelFile(voiceId, signal = null, consentToken = null) {
     const model = getVoiceModel(voiceId);
+    await this.assertDownloadAllowed(signal, consentToken);
     this.setModelState(model.id, emptyModelState(model, "downloading"));
 
     try {
@@ -374,19 +463,22 @@ class OffscreenRuntime {
     } catch {
       // OPFS remains the model store even if the browser declines a persistence hint.
     }
+    await this.assertDownloadAllowed(signal, consentToken);
     const root = await navigator.storage.getDirectory();
     const directory = await root.getDirectoryHandle("piper", { create: true });
     const temporaryName = model.fileName + ".part";
+    await this.assertDownloadAllowed(signal, consentToken);
     await directory.removeEntry(temporaryName).catch(() => {});
     try {
-      const response = await fetch(model.modelUrl, { cache: "no-store", redirect: "follow" });
+      await this.assertDownloadAllowed(signal, consentToken);
+      const response = await fetch(model.modelUrl, { cache: "no-store", redirect: "follow", ...(signal ? { signal } : {}) });
       if (!response.ok || !response.body) {
-        throw new Error("Сервер модели Piper не ответил. Проверьте интернет и повторите загрузку.");
+        throw new Error(uiMessage("m259"));
       }
       const responseSize = Number(response.headers.get("Content-Length"));
       if (responseSize && responseSize !== model.sizeBytes) {
         await response.body.cancel().catch(() => {});
-        throw new Error("Размер модели на сервере изменился. Загрузка остановлена для проверки.");
+        throw new Error(uiMessage("m260"));
       }
 
       const temporary = await directory.getFileHandle(temporaryName, { create: true });
@@ -397,9 +489,10 @@ class OffscreenRuntime {
       try {
         while (true) {
           const part = await reader.read();
+          await this.assertDownloadAllowed(signal, consentToken);
           if (part.done) break;
           loaded += part.value.byteLength;
-          if (loaded > model.sizeBytes) throw new Error("Получен файл больше ожидаемого размера.");
+          if (loaded > model.sizeBytes) throw new Error(uiMessage("m261"));
           await writable.write(part.value);
           const percent = Math.floor((loaded / model.sizeBytes) * 100);
           if (percent !== lastPercent) {
@@ -408,6 +501,7 @@ class OffscreenRuntime {
           }
         }
         await writable.close();
+        await this.assertDownloadAllowed(signal, consentToken);
       } catch (error) {
         await reader.cancel().catch(() => {});
         await writable.abort().catch(() => {});
@@ -419,16 +513,19 @@ class OffscreenRuntime {
       });
       const downloaded = await temporary.getFile();
       if (downloaded.size !== model.sizeBytes) {
-        throw new Error("Загруженный файл неполный. Повторите загрузку модели.");
+        throw new Error(uiMessage("m262"));
       }
+      await this.assertDownloadAllowed(signal, consentToken);
       const bytes = await downloaded.arrayBuffer();
       let digest;
       try { digest = await crypto.subtle.digest("SHA-256", bytes); }
       finally { new Uint8Array(bytes).fill(0); }
+      await this.assertDownloadAllowed(signal, consentToken);
       const checksum = [...new Uint8Array(digest)].map(value => value.toString(16).padStart(2, "0")).join("");
-      if (checksum !== model.sha256) throw new Error("Контрольная сумма не совпала. Повторите загрузку модели.");
+      if (checksum !== model.sha256) throw new Error(uiMessage("m263"));
 
       // OPFS move avoids a second full-size file where the browser supports it.
+      await this.assertDownloadAllowed(signal, consentToken);
       let moved = false;
       if (typeof temporary.move === "function") {
         try { await temporary.move(model.fileName); moved = true; }
@@ -439,13 +536,19 @@ class OffscreenRuntime {
       if (!moved) {
         const finalHandle = await directory.getFileHandle(model.fileName, { create: true });
         const finalWriter = await finalHandle.createWritable({ keepExistingData: false });
-        try { await finalWriter.write(downloaded); await finalWriter.close(); }
+        try {
+          await finalWriter.write(downloaded);
+          await this.assertDownloadAllowed(signal, consentToken);
+          await finalWriter.close();
+        }
         catch (error) { await finalWriter.abort().catch(() => {}); throw error; }
       }
+      await this.assertDownloadAllowed(signal, consentToken);
     } finally {
       // Also clean up after quota errors, failed opens, interrupted streams and failed verification.
       await directory.removeEntry(temporaryName).catch(() => {});
     }
+    await this.assertDownloadAllowed(signal, consentToken);
     const state = this.setModelState(model.id, {
       status: "ready",
       loaded: model.sizeBytes,
@@ -453,8 +556,10 @@ class OffscreenRuntime {
       percent: 100
     });
     if (this.session?.enabled && this.session.voiceId === model.id && (!this.session.userPaused || this.session.prepareWhilePaused)) {
+      await this.assertDownloadAllowed(signal, consentToken);
       await this.ensureWorker(model.id);
-      this.pumpSynthesis();
+      await this.assertDownloadAllowed(signal, consentToken);
+      if (this.session?.enabled && this.session.voiceId === model.id) this.pumpSynthesis();
     }
     return state;
   }
@@ -547,7 +652,7 @@ class OffscreenRuntime {
       })
       .catch((error) => {
         if (this.session?.sessionId === sessionId && this.session.generation === generation) {
-          this.reportError(String(error?.message ?? "Не удалось подготовить выбранный голос.").slice(0, 360));
+          this.reportError(String(error?.message ?? uiMessage("m264")).slice(0, 360));
         }
       });
   }
@@ -588,7 +693,7 @@ class OffscreenRuntime {
   seekSession(payload, complete) {
     if (!this.session || payload.sessionId !== this.session.sessionId) return { ok: false };
     const generation = Number(payload.generation);
-    if (!Number.isInteger(generation)) return { ok: false, error: "Поколение перемотки некорректно." };
+    if (!Number.isInteger(generation)) return { ok: false, error: uiMessage("m265") };
     if (generation < this.session.generation) return { ok: true, stale: true };
     if (!complete && this.session.completedSeekGeneration === generation) {
       return { ok: true, stale: true };
@@ -735,7 +840,7 @@ class OffscreenRuntime {
       payload.sessionId !== this.session.sessionId ||
       payload.generation !== this.session.generation
     ) {
-      return { ok: false, acceptedCount: 0, error: "Сессия озвучки уже изменилась." };
+      return { ok: false, acceptedCount: 0, error: uiMessage("m266") };
     }
     const cues = Array.isArray(payload.cues)
       ? payload.cues.slice(0, this.session.bufferLimit)
@@ -743,7 +848,7 @@ class OffscreenRuntime {
     let acceptedCount = 0;
     for (const sourceCue of cues) {
       if (!this.isStableCue(sourceCue)) {
-        return { ok: false, acceptedCount, error: "Очередь получила некорректную реплику субтитров." };
+        return { ok: false, acceptedCount, error: uiMessage("m267") };
       }
       const secondsPerUnit = this.secondsPerSpeechUnit.get(this.session.voiceId) ?? 0.13;
       const cue = {
@@ -862,7 +967,7 @@ class OffscreenRuntime {
     if (payload.pauseReason === "user") {
       this.session.userPaused = true;
       void this.audioContextGate.setPaused(true).catch((error) => {
-        this.reportError(error?.message ?? "Не удалось приостановить озвучку.", "audio");
+        this.reportError(error?.message ?? uiMessage("m268"), "audio");
       });
       this.publish(MESSAGE.STATUS);
       return;
@@ -888,7 +993,7 @@ class OffscreenRuntime {
           this.pumpSynthesis();
           this.publish(MESSAGE.STATUS);
         })
-        .catch((error) => this.reportError(error?.message ?? "Не удалось продолжить озвучку.", "audio"));
+        .catch((error) => this.reportError(error?.message ?? uiMessage("m269"), "audio"));
       this.publish(MESSAGE.STATUS);
       return;
     } else if (payload.pauseReason !== "extension") {
@@ -965,7 +1070,7 @@ class OffscreenRuntime {
   } = {}) {
     const session = this.session;
     const model = getVoiceModel(voiceId);
-    if (this.deletingModels.has(model.id)) throw new Error("Модель удаляется. Повторите запуск озвучки через мгновение.");
+    if (this.deletingModels.has(model.id)) throw new Error(uiMessage("m270"));
     const workerGeneration = Number.isInteger(generation)
       ? generation
       : this.session?.generation ?? this.workerGeneration ?? 1;
@@ -975,13 +1080,13 @@ class OffscreenRuntime {
       this.session.voiceId !== model.id
     )) return false;
     if (allowWithoutSession && this.session?.enabled && this.session.voiceId !== model.id) {
-      throw new Error("Сначала дождитесь применения выбранного голоса к текущему видео.");
+      throw new Error(uiMessage("m271"));
     }
     if (this.getModelStateSync(model.id).status !== "ready") {
-      throw new Error("Модель выбранного голоса не загружена. Нажмите «Загрузить» в блоке «Озвучка».");
+      throw new Error(uiMessage("m182"));
     }
     if (this.worker && this.workerVoiceId !== model.id) {
-      if (this.synthesizing) throw new Error("Дождитесь завершения текущей фразы перед сменой модели Piper.");
+      if (this.synthesizing) throw new Error(uiMessage("m273"));
       this.terminateWorker();
     }
     if (this.workerReady && this.workerVoiceId === model.id) {
@@ -1018,7 +1123,7 @@ class OffscreenRuntime {
     });
     instance.onmessage = (event) => this.onWorkerMessage(instance, event.data);
     instance.onerror = (event) => {
-      this.failWorker(instance, new Error(event.message || "Ошибка рабочего процесса Piper."));
+      this.failWorker(instance, new Error(event.message || uiMessage("m274")));
     };
     instance.postMessage({
       type: "INIT",
@@ -1040,12 +1145,12 @@ class OffscreenRuntime {
 
   async startVoicePreview(payload = {}) {
     const token = String(payload.token ?? "").slice(0, 120);
-    if (!token) return { ok: false, error: "Не удалось начать проверку голоса." };
-    if (this.voicePreview) return { ok: false, error: "Проверка другого голоса уже выполняется." };
+    if (!token) return { ok: false, error: uiMessage("m166") };
+    if (this.voicePreview) return { ok: false, error: uiMessage("m178") };
     const voiceId = getVoiceModel(payload.voiceId ?? this.selectedVoiceId).id;
-    if (this.deletingModels.has(voiceId)) return { ok: false, error: "Модель удаляется. Повторите проверку через мгновение." };
+    if (this.deletingModels.has(voiceId)) return { ok: false, error: uiMessage("m277") };
     if (this.session && this.session.voiceId !== voiceId) {
-      return { ok: false, error: "Сначала дождитесь применения выбранного голоса к текущему видео." };
+      return { ok: false, error: uiMessage("m271") };
     }
     const preview = {
       token,
@@ -1067,7 +1172,7 @@ class OffscreenRuntime {
     preview.resultPromise = new Promise((resolve) => { preview.resolveResult = resolve; });
     preview.cancelPromise = new Promise((resolve) => { preview.resolveCancel = resolve; });
     this.voicePreview = preview;
-    preview.cancelTimer = setTimeout(() => this.cancelVoicePreview(token, "Проверка голоса остановлена по тайм-ауту."), VOICE_PREVIEW_TIMEOUT_MS);
+    preview.cancelTimer = setTimeout(() => this.cancelVoicePreview(token, uiMessage("m184")), VOICE_PREVIEW_TIMEOUT_MS);
 
     try {
       return await Promise.race([
@@ -1075,7 +1180,7 @@ class OffscreenRuntime {
         preview.cancelPromise
       ]);
     } catch (error) {
-      return { ok: false, error: String(error?.message ?? "Не удалось воспроизвести проверочную фразу.").slice(0, 180) };
+      return { ok: false, error: String(error?.message ?? uiMessage("m082")).slice(0, 180) };
     } finally {
       if (preview.cancelTimer !== null) clearTimeout(preview.cancelTimer);
       this.stopPreviewOutput(preview);
@@ -1092,9 +1197,9 @@ class OffscreenRuntime {
 
   async runVoicePreview(preview, payload) {
     const modelState = await this.getModelState(preview.voiceId);
-    if (!this.isCurrentVoicePreview(preview)) return { ok: false, cancelled: true, error: "Проверка голоса отменена." };
+    if (!this.isCurrentVoicePreview(preview)) return { ok: false, cancelled: true, error: uiMessage("m177") };
     if (modelState?.status !== "ready") {
-      throw new Error("Модель выбранного голоса не загружена. Нажмите «Загрузить» в блоке «Озвучка».");
+      throw new Error(uiMessage("m182"));
     }
 
     if (this.session) {
@@ -1107,18 +1212,18 @@ class OffscreenRuntime {
       while (this.synthesizing && this.isCurrentVoicePreview(preview) && Date.now() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, 20));
       }
-      if (!this.isCurrentVoicePreview(preview)) return { ok: false, cancelled: true, error: "Проверка голоса отменена." };
-      if (this.synthesizing) throw new Error("Текущая фраза Piper не завершила подготовку. Повторите проверку.");
+      if (!this.isCurrentVoicePreview(preview)) return { ok: false, cancelled: true, error: uiMessage("m177") };
+      if (this.synthesizing) throw new Error(uiMessage("m284"));
     }
 
     await this.ensureWorker(preview.voiceId, {
       allowWithoutSession: true,
       generation: preview.generation
     });
-    if (!this.isCurrentVoicePreview(preview)) return { ok: false, cancelled: true, error: "Проверка голоса отменена." };
+    if (!this.isCurrentVoicePreview(preview)) return { ok: false, cancelled: true, error: uiMessage("m177") };
     this.setSpeechVolume(payload.speechVolume ?? this.speechVolume);
     await this.audioContextGate.setPaused(false);
-    if (!this.isCurrentVoicePreview(preview)) return { ok: false, cancelled: true, error: "Проверка голоса отменена." };
+    if (!this.isCurrentVoicePreview(preview)) return { ok: false, cancelled: true, error: uiMessage("m177") };
     this.worker.postMessage({
       type: "SYNTHESIZE",
       sessionId: preview.sessionId,
@@ -1181,7 +1286,7 @@ class OffscreenRuntime {
     const sampleRate = Number(message.sampleRate);
     if (!samples?.length || samples.byteLength > LIMITS.phraseAudioBytes || !Number.isFinite(sampleRate) || sampleRate <= 0) {
       samples?.fill(0);
-      preview.resolveResult?.({ ok: false, error: "Piper вернул пустой или слишком большой аудиофайл для проверки." });
+      preview.resolveResult?.({ ok: false, error: uiMessage("m287") });
       return;
     }
     try {
@@ -1208,11 +1313,11 @@ class OffscreenRuntime {
       }).catch((error) => {
         if (this.voicePreview !== preview) return;
         this.stopPreviewOutput(preview);
-        preview.resolveResult?.({ ok: false, error: String(error?.message ?? "Браузер не разрешил звук проверки.") });
+        preview.resolveResult?.({ ok: false, error: String(error?.message ?? uiMessage("m288")) });
       });
     } catch (error) {
       samples.fill(0);
-      preview.resolveResult?.({ ok: false, error: String(error?.message ?? "Не удалось воспроизвести проверочную фразу.") });
+      preview.resolveResult?.({ ok: false, error: String(error?.message ?? uiMessage("m082")) });
     }
   }
 
@@ -1231,7 +1336,7 @@ class OffscreenRuntime {
     }
   }
 
-  cancelVoicePreview(token, message = "Проверка голоса отменена.") {
+  cancelVoicePreview(token, message = uiMessage("m177")) {
     const preview = this.voicePreview;
     if (!preview || preview.token !== String(token ?? "")) return { ok: true, cancelled: true };
     preview.cancelled = true;
@@ -1259,7 +1364,7 @@ class OffscreenRuntime {
       return;
     }
     if (message.type === "ERROR") {
-      const text = String(message.message ?? "Ошибка синтеза Piper.").slice(0, 360);
+      const text = String(message.message ?? uiMessage("m291")).slice(0, 360);
       const preview = this.voicePreview;
       if (
         preview && message.cueId === preview.cueId &&
@@ -1431,7 +1536,7 @@ class OffscreenRuntime {
         return;
       }
       this.pendingIds.delete(message.cue.id);
-      this.reportError("Фраза превышает допустимый размер аудиобуфера.");
+      this.reportError(uiMessage("m292"));
       return;
     }
     const currentCalibration = this.secondsPerSpeechUnit.get(voiceId) ?? 0.13;
@@ -1556,7 +1661,7 @@ class OffscreenRuntime {
       if (!(item.pcm instanceof Float32Array)) {
         this.activeCue = null;
         this.queue.finish(item.id);
-        this.reportError("Не удалось подготовить PCM для воспроизведения.");
+        this.reportError(uiMessage("m293"));
         return;
       }
       buffer = this.audioContext.createBuffer(1, item.pcm.length, item.sampleRate);
@@ -1567,7 +1672,7 @@ class OffscreenRuntime {
         }
         this.activeCue = null;
         this.queue.finish(item.id);
-        this.reportError("Не удалось освободить место в памяти для аудиобуфера.");
+        this.reportError(uiMessage("m294"));
         return;
       }
     }
@@ -1640,7 +1745,7 @@ class OffscreenRuntime {
     }).catch((error) => {
       if (this.activeSource !== source) return;
       this.clearPlayback();
-      this.reportError(error?.message ?? "Браузер не разрешил воспроизведение речи.", "audio");
+      this.reportError(error?.message ?? uiMessage("m295"), "audio");
     });
   }
 
@@ -1704,7 +1809,7 @@ class OffscreenRuntime {
   stopSession() {
     if (!this.session) return;
     if (this.voicePreview?.sessionId === this.session.sessionId) {
-      this.cancelVoicePreview(this.voicePreview.token, "Обычная озвучка остановлена.");
+      this.cancelVoicePreview(this.voicePreview.token, uiMessage("m296"));
     }
     this.seekReplayTarget = null;
     const tabId = this.session.tabId;

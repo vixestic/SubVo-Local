@@ -5,6 +5,7 @@
  */
 import { isSupportedYouTubeUrl, youtubeVideoId } from "../shared/youtube-target.js";
 import { LIMITS } from "../shared/protocol.js";
+import { SUBTITLE_DATA_CONSENT_VERSION } from "../shared/data-consent.js";
 import { normalizeTrackLanguages } from "../shared/subtitle-language.js";
 import {
   TimedTextRequestGate,
@@ -18,6 +19,7 @@ import {
   const CHANNEL = "subvo-local.caption-bridge.v1";
   const MAX_BYTES = LIMITS.captionPayloadBytes;
   const requestGate = new TimedTextRequestGate();
+  let consentEnabled = false;
 
   function pageVideoId() {
     return youtubeVideoId(location.href);
@@ -29,13 +31,24 @@ import {
       event.source !== window || event.origin !== location.origin ||
       !data || typeof data !== "object" ||
       data.channel !== CHANNEL || data.marker !== "subvo-local" ||
-      data.type !== "BRIDGE_PING"
+      data.type !== "BRIDGE_CONSENT" ||
+      data.consentVersion !== SUBTITLE_DATA_CONSENT_VERSION
     ) return;
+    consentEnabled = true;
     window.postMessage({
       channel: CHANNEL,
       marker: "subvo-local",
-      type: "BRIDGE_READY"
+      type: "BRIDGE_READY",
+      consentVersion: SUBTITLE_DATA_CONSENT_VERSION
     }, location.origin);
+  });
+
+  window.addEventListener("message", (event) => {
+    const data = event.data;
+    if (event.source !== window || event.origin !== location.origin ||
+      data?.channel !== CHANNEL || data.marker !== "subvo-local" || data.type !== "BRIDGE_REVOKE") return;
+    consentEnabled = false;
+    requestGate.begin({ videoId: "", trackKey: "", label: "", languages: null, format: "" });
   });
 
   function timedTextInfo(requestUrl) {
@@ -77,7 +90,7 @@ import {
   }
 
   function postFailure(info, failure) {
-    if (!requestGate.isCurrent(info)) return;
+    if (!consentEnabled || !requestGate.isCurrent(info)) return;
     window.postMessage({
       channel: CHANNEL,
       type: "TIMED_TEXT_ERROR",
@@ -92,7 +105,7 @@ import {
   }
 
   function postPayload(info, text, status, contentType) {
-    if (!requestGate.isCurrent(info)) return;
+    if (!consentEnabled || !requestGate.isCurrent(info)) return;
     const failure = timedTextResponseFailure({ status, contentType, payload: text });
     if (failure) {
       postFailure(info, failure);
@@ -144,7 +157,15 @@ import {
     let text = "";
     try {
       while (true) {
+        if (!consentEnabled) {
+          await reader.cancel();
+          return;
+        }
         const part = await reader.read();
+        if (!consentEnabled) {
+          await reader.cancel();
+          return;
+        }
         if (part.done) break;
         bytes += part.value.byteLength;
         if (bytes > MAX_BYTES) {
@@ -164,6 +185,7 @@ import {
   const originalFetch = window.fetch;
   if (typeof originalFetch === "function") {
     window.fetch = function subvoFetch(input, init) {
+      if (!consentEnabled) return Reflect.apply(originalFetch, this, [input, init]);
       const requestUrl =
         typeof input === "string" || input instanceof URL
           ? String(input)
@@ -234,12 +256,12 @@ import {
   const xhrOpen = XMLHttpRequest.prototype.open;
   const xhrSend = XMLHttpRequest.prototype.send;
   XMLHttpRequest.prototype.open = function subvoOpen(method, url, ...rest) {
-    this.__subvoTimedText = timedTextInfo(String(url));
+    this.__subvoTimedText = consentEnabled ? timedTextInfo(String(url)) : null;
     return Reflect.apply(xhrOpen, this, [method, url, ...rest]);
   };
 
   XMLHttpRequest.prototype.send = function subvoSend(...args) {
-    const info = this.__subvoTimedText;
+    const info = consentEnabled ? this.__subvoTimedText : null;
     const request = info ? beginRequest(info) : null;
     if (request) {
       let reported = false;
@@ -249,7 +271,7 @@ import {
         postFailure(request, failure);
       };
       this.addEventListener("load", async () => {
-        if (reported) return;
+        if (reported || !consentEnabled) return;
         reported = true;
         const status = Number(this.status) || 0;
         const contentType = responseHeader(this, "Content-Type");

@@ -12,21 +12,27 @@ import { build } from "esbuild";
 import { SubtitleSources } from "../src/content/subtitle-sources.js";
 import { parseCaptions } from "../src/parser/captions.js";
 import { segmentCues } from "../src/parser/segmenter.js";
-import { normalizeSettings } from "../src/shared/protocol.js";
+import { DEFAULT_VOICE_ID, normalizeSettings, VOICE_MODELS } from "../src/shared/protocol.js";
+import { shortVoiceModelName } from "../src/popup/model-menu.js";
 import { serializeSubtitles } from "../src/export/subtitles.js";
 
 // Run the actual popup listeners with a minimal DOM. Capture the download
 // after serialization, without writing a file or opening a browser.
-async function openPopup(sendMessage) {
+async function openPopup(sendMessage, { sessionStorageAvailable = false, consentRecord = { version: 1, acceptedAt: 1 } } = {}) {
   const { outputFiles } = await build({ entryPoints: ["popup/popup.js"], bundle: true, write: false, format: "iife" });
   const elements = new Map();
   const downloads = [];
+  const storageWrites = [];
+  const storageChangeListeners = [];
+  let storedConsent = consentRecord;
   function element(tag) {
     return {
-      checked: false, value: "", textContent: "", dataset: {}, style: { setProperty() {} },
+      checked: false, value: "", textContent: "", dataset: {}, children: [], style: { setProperty() {} },
       classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
       addEventListener(type, fn) { this[type] = fn; },
-      append() {}, remove() {}, setAttribute() {}, removeAttribute() {}, querySelector() {}, querySelectorAll: () => [],
+      append(...children) { this.children.push(...children); }, remove() {}, setAttribute() {}, removeAttribute() {}, querySelector() {}, querySelectorAll: () => [], contains: () => false, focus() {},
+      closest() { return null; },
+      getBoundingClientRect() { return { left: 0, right: 160, top: 0, bottom: 32, width: 160, height: 32 }; },
       showModal() { this.open = true; }, close() { this.open = false; },
       click() { if (tag === "a") downloads.push(this.href); }
     };
@@ -46,7 +52,15 @@ async function openPopup(sendMessage) {
       getManifest: () => ({ version: "1.0.0" }),
       getURL: path => `chrome-extension://test/${path}`
     }, storage: {
-      local: { get: async () => ({ subtitleExportFormat: "srt" }), set: async () => {} }, onChanged: { addListener() {} }
+      session: sessionStorageAvailable ? {} : null,
+      local: {
+        get: async () => ({ subtitleExportFormat: "srt", subtitleDataConsent: storedConsent }),
+        set: async values => {
+          storageWrites.push(values);
+          if (Object.hasOwn(values, "subtitleDataConsent")) storedConsent = values.subtitleDataConsent;
+        }
+      },
+      onChanged: { addListener(listener) { storageChangeListeners.push(listener); } }
     } }
   });
   await new Promise(resolve => setImmediate(resolve));
@@ -66,8 +80,172 @@ async function openPopup(sendMessage) {
     return downloads.pop().text();
   };
   download.cancelUpload = () => get("subtitle-file-input").change();
+  download.get = get;
+  download.notifyStorageChange = (changes) => storageChangeListeners.forEach(listener => listener(changes, sessionStorageAvailable ? "session" : "local"));
+  download.consent = () => storedConsent;
+  download.storageWrites = storageWrites;
   return download;
 }
+
+test("switching the real popup language keeps an active voice session and writes only uiLanguage", async () => {
+  const messages = [];
+  const consent = { version: 1, acceptedAt: 19 };
+  const page = { videoId: "same-video", sessionId: "same-session", generation: 3, videoFound: true,
+    videoTitle: "Untranslated user title", source: "youtube", trackFound: true, trackPending: false,
+    enabled: true, voiceId: DEFAULT_VOICE_ID, cueCount: 10, queueCount: 2, queueLimit: 5 };
+  const original = structuredClone(page);
+  const popup = await openPopup(async message => {
+    messages.push(message.type);
+    if (message.type === "GET_STATUS") return { ok: true, state: page,
+      modelState: { status: "ready", voiceId: DEFAULT_VOICE_ID },
+      modelStates: Object.fromEntries(Object.keys(VOICE_MODELS).map(id => [id, { status: "ready", voiceId: id }])) };
+    if (message.type === "GET_MODEL_STATE") return { status: "ready", voiceId: message.payload.voiceId };
+    return { ok: true };
+  }, { consentRecord: consent });
+  const selectedName = popup.get("voice-selected-name").textContent;
+  const writesBefore = popup.storageWrites.length;
+  const messagesBefore = messages.length;
+  assert.equal(popup.get("toggle-label").textContent, "Включена");
+  popup.get("ui-language-menu").children[2].click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(popup.get("toggle-label").textContent, "On");
+  assert.equal(popup.get("buffer-value").textContent, "2 of 5");
+  assert.equal(popup.get("voice-selected-name").textContent, selectedName);
+  assert.equal(popup.get("video-title-text").textContent, page.videoTitle);
+  assert.equal(popup.consent(), consent);
+  assert.deepEqual(page, original);
+  assert.deepEqual(messages.slice(messagesBefore), []);
+  assert.deepEqual(popup.storageWrites.slice(writesBefore).map(value => Object.keys(value)), [["uiLanguage"]]);
+  assert.equal(popup.storageWrites.at(-1).uiLanguage, "en");
+});
+
+test("the reload hint is shown only as an explicit user action", async () => {
+  const messages = [];
+  const popup = await openPopup(async (message) => {
+    messages.push(message.type);
+    if (message.type === "GET_STATUS") return {
+      ok: true,
+      state: {
+        videoFound: true, videoId: "video-1", source: "youtube", bridgeReady: true,
+        subtitlesVisible: true, trackFound: false, trackPending: false, reloadYouTubeRequired: true
+      },
+      modelState: { status: "ready", voiceId: "ru-RU-igm3804-medium" },
+      modelStates: {}
+    };
+    return { ok: true };
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(popup.get("status-action").hidden, false);
+  assert.equal(messages.includes("RELOAD_YOUTUBE_PAGE"), false);
+  await popup.get("status-action").click();
+  assert.equal(messages.includes("RELOAD_YOUTUBE_PAGE"), true);
+});
+
+test("voice menu shows in-flight download progress and verification without allowing a duplicate download", async () => {
+  const modelIds = Object.keys(VOICE_MODELS);
+  const voiceId = modelIds.find((id) => id !== DEFAULT_VOICE_ID);
+  const modelStates = Object.fromEntries(modelIds.map((id) => [id, { status: "not_loaded", voiceId: id }]));
+  let resolveDownload;
+  let downloadCalls = 0;
+  const popup = await openPopup(async (message) => {
+    if (message.type === "GET_STATUS") return {
+      ok: true, state: { videoFound: true, videoId: "video-1", enabled: false },
+      modelState: modelStates[DEFAULT_VOICE_ID], modelStates: { ...modelStates }
+    };
+    if (message.type === "GET_MODEL_STATE") return modelStates[message.payload.voiceId];
+    if (message.type === "MODEL_DOWNLOAD") {
+      downloadCalls += 1;
+      return new Promise((resolve) => { resolveDownload = resolve; });
+    }
+    return { ok: true };
+  }, { sessionStorageAvailable: true });
+  const flush = async () => {
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+  };
+  await flush();
+  popup.get("voice-menu-toggle").click();
+  await flush();
+  const expectedName = shortVoiceModelName(VOICE_MODELS[voiceId]);
+  const row = popup.get("voice-menu").children.find((child) =>
+    child.children[0]?.children[1]?.textContent === expectedName);
+  assert.ok(row, `voice menu row found for ${voiceId}`);
+  const detail = row.children[1].children[0];
+  const action = row.children[1].children[1];
+  assert.equal(action.textContent, "Загрузить");
+
+  action.click({ stopPropagation() {} });
+  await flush();
+  assert.equal(downloadCalls, 1);
+  assert.equal(action.disabled, true);
+
+  popup.notifyStorageChange({ [`modelState-${voiceId}`]: { newValue: {
+    voiceId, status: "downloading", loaded: 25, total: 100, percent: 25
+  } } });
+  await flush();
+  assert.equal(row.dataset.kind, "downloading");
+  assert.match(detail.textContent, /25%/);
+  assert.equal(action.disabled, true);
+  action.click({ stopPropagation() {} });
+  assert.equal(downloadCalls, 1);
+
+  popup.notifyStorageChange({ [`modelState-${voiceId}`]: { newValue: {
+    voiceId, status: "verifying", loaded: 100, total: 100, percent: 100
+  } } });
+  await flush();
+  assert.equal(row.dataset.kind, "verifying");
+  assert.match(detail.textContent, /^Проверка/);
+  modelStates[voiceId] = { voiceId, status: "ready", loaded: 100, total: 100, percent: 100 };
+  resolveDownload(modelStates[voiceId]);
+  await flush();
+  await flush();
+  assert.equal(row.dataset.kind, "ready");
+  assert.equal(action.textContent, "Удалить");
+});
+
+test("the voice download button opens consent, acceptance does not start a download, and a second click does", async () => {
+  const modelIds = Object.keys(VOICE_MODELS);
+  const voiceId = modelIds.find(id => id !== DEFAULT_VOICE_ID);
+  const modelStates = Object.fromEntries(modelIds.map(id => [id, { voiceId: id, status: "not_loaded" }]));
+  let downloadCalls = 0;
+  const popup = await openPopup(async message => {
+    if (message.type === "GET_STATUS") return {
+      ok: true, state: { videoFound: true, videoId: "video-1", enabled: false },
+      modelState: modelStates[DEFAULT_VOICE_ID], modelStates: { ...modelStates }
+    };
+    if (message.type === "GET_MODEL_STATE") return modelStates[message.payload.voiceId];
+    if (message.type === "MODEL_DOWNLOAD") {
+      downloadCalls += 1;
+      modelStates[voiceId] = { voiceId, status: "ready", loaded: VOICE_MODELS[voiceId].sizeBytes, total: VOICE_MODELS[voiceId].sizeBytes, percent: 100 };
+      return modelStates[voiceId];
+    }
+    return { ok: true };
+  }, { sessionStorageAvailable: true, consentRecord: null });
+  const flush = async () => {
+    await new Promise(resolve => setImmediate(resolve));
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  await flush();
+  popup.get("voice-menu-toggle").click();
+  await flush();
+  const row = popup.get("voice-menu").children.find(child =>
+    child.children[0]?.children[1]?.textContent === shortVoiceModelName(VOICE_MODELS[voiceId]));
+  assert.ok(row);
+  row.children[1].children[1].click({ stopPropagation() {} });
+  assert.equal(popup.get("data-consent-dialog").open, true);
+  assert.equal(downloadCalls, 0);
+
+  popup.get("data-consent-checkbox").checked = true;
+  popup.get("data-consent-continue").click();
+  await flush();
+  assert.equal(popup.consent()?.version, 1);
+  assert.equal(downloadCalls, 0);
+
+  row.children[1].children[1].click({ stopPropagation() {} });
+  await flush();
+  assert.equal(downloadCalls, 1);
+  assert.equal(row.children[1].children[1].textContent, "Удалить");
+});
 
 test("canceling the file picker sends no import or source change", async () => {
   const messages = [];
@@ -83,6 +261,7 @@ test("popup export options pass through the worker to both real content sources"
   const bundle = await build({ stdin: { contents: content, resolveDir: resolve("src/content") },
     bundle: true, write: false, format: "esm", platform: "node" });
   const { YouTubeController } = await import("data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].text).toString("base64"));
+YouTubeController.prototype.dataConsent = true;
   const srt = [
     "00:37:22,240 --> 00:37:22,680\nОгонь,",
     "00:37:22,690 --> 00:37:23,020\nвода,",
@@ -100,11 +279,12 @@ test("popup export options pass through the worker to both real content sources"
     snapshot: () => ({ trackFound: true, videoTitle: "Test", trackLabel: "Track" })
   });
   let listener;
+  const reloadCalls = [];
   const previousChrome = globalThis.chrome;
   globalThis.chrome = {
     runtime: { getURL: path => "chrome-extension://test/" + path,
       onMessage: { addListener: fn => { listener = fn; } } },
-    storage: { session: {} },
+    storage: { session: {}, local: { async get(key) { return key === "subtitleDataConsent" ? { subtitleDataConsent: { version: 1, acceptedAt: 1 } } : {}; } } },
     tabs: {
       query: async () => [{ id: 7, url: "https://www.youtube.com/watch?v=test" }],
       sendMessage: async (id, message) => {
@@ -112,6 +292,7 @@ test("popup export options pass through the worker to both real content sources"
         assert.equal(message.target, "content");
         return controller.onExtensionMessage(message);
       },
+      reload: async (id) => { reloadCalls.push(id); },
       onRemoved: { addListener() {} }
     }
   };
@@ -123,6 +304,9 @@ test("popup export options pass through the worker to both real content sources"
     });
     const popupSend = payload => sendMessage({
       scope: "SubVoLocal", target: "background", type: "EXPORT_SUBTITLES", payload
+    });
+    const sendPopupType = (type, payload = {}) => sendMessage({
+      scope: "SubVoLocal", target: "background", type, payload
     });
     for (const source of ["youtube", "file"]) {
       controller.activeSource = source;
@@ -196,6 +380,20 @@ test("popup export options pass through the worker to both real content sources"
         [...originalTexts, ...gapCues.map(c => c.text)]);
       assert.equal(controller.playbackPhrases, speech);
     }
+
+    const reloadState = {
+      dataConsentGranted: true, videoFound: true, videoId: "test", source: "youtube",
+      bridgeReady: true, subtitlesVisible: true, trackFound: false, trackPending: false,
+      reloadYouTubeRequired: true
+    };
+    controller.snapshot = () => reloadState;
+    assert.equal(reloadCalls.length, 0);
+    assert.equal((await sendPopupType("RELOAD_YOUTUBE_PAGE")).ok, true);
+    assert.deepEqual(reloadCalls, [7]);
+    controller.snapshot = () => ({ ...reloadState, subtitlesVisible: false });
+    const refusedReload = await sendPopupType("RELOAD_YOUTUBE_PAGE");
+    assert.equal(refusedReload.ok, false);
+    assert.deepEqual(reloadCalls, [7]);
   } finally {
     globalThis.chrome = previousChrome;
   }

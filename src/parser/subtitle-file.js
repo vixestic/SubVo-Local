@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Additional terms: see LICENSES/SUBVO-ADDITIONAL-TERMS.md in the project root.
  */
+import { message as uiMessage, messageKey } from "../shared/ui-message.js";
 import { parseCaptions } from "./captions.js";
 
 export const MAX_SUBTITLE_FILE_BYTES = 5_000_000;
@@ -11,30 +12,30 @@ export function parseSubtitleFile({ filename, text, byteSize } = {}) {
   const name = String(filename ?? "").trim();
   const extension = name.match(/\.([^.]+)$/)?.[1]?.toLowerCase();
   if (extension !== "srt" && extension !== "vtt") {
-    throw new Error("Поддерживаются только файлы SRT и VTT.");
+    throw new Error(uiMessage("m097"));
   }
   const size = Number(byteSize);
   if (Number.isFinite(size) && size > MAX_SUBTITLE_FILE_BYTES) {
-    throw new Error("Файл слишком большой. Максимальный размер — 5 МБ.");
+    throw new Error(uiMessage("m098"));
   }
   if (typeof text !== "string") {
-    throw new Error("Не удалось прочитать файл субтитров.");
+    throw new Error(uiMessage("m314"));
   }
   if (new TextEncoder().encode(text).byteLength > MAX_SUBTITLE_FILE_BYTES) {
-    throw new Error("Файл слишком большой. Максимальный размер — 5 МБ.");
+    throw new Error(uiMessage("m098"));
   }
   const content = text.replace(/^\uFEFF/, "").trim();
-  if (!content) throw new Error("Файл субтитров пуст.");
+  if (!content) throw new Error(uiMessage("m316"));
 
   const isWebVtt = /^WEBVTT(?:\s|$)/i.test(content);
   const hasTiming = /\d{1,2}:\d{2}:\d{2}[,.]\d{1,3}\s+-->\s+\d{1,2}:\d{2}:\d{2}[,.]\d{1,3}/m.test(content);
   if (extension === "vtt" && !isWebVtt) {
-    if (hasTiming) throw new Error("Расширение и содержимое файла не совпадают. Переименуйте файл в SRT или выберите VTT.");
-    throw new Error("Файл повреждён или его содержимое не соответствует формату WebVTT.");
+    if (hasTiming) throw new Error(uiMessage("m317"));
+    throw new Error(uiMessage("m318"));
   }
   if (extension === "srt" && (isWebVtt || !hasTiming)) {
-    if (isWebVtt) throw new Error("Расширение и содержимое файла не совпадают. Переименуйте файл в VTT или выберите SRT.");
-    throw new Error("Файл повреждён или его содержимое не соответствует формату SRT.");
+    if (isWebVtt) throw new Error(uiMessage("m319"));
+    throw new Error(uiMessage("m320"));
   }
 
   let cues;
@@ -43,17 +44,17 @@ export function parseSubtitleFile({ filename, text, byteSize } = {}) {
     cues = parseCaptions(content, extension);
     sourceCues = parseCaptions(content, extension, { retainSourceText: true, preserveDuplicates: true });
   } catch {
-    throw new Error("Файл повреждён или его формат не поддерживается.");
+    throw new Error(uiMessage("m321"));
   }
   if (!cues.length) {
-    if (!hasTiming && !isWebVtt) throw new Error("Файл повреждён: не найдены корректные субтитры с таймкодами.");
+    if (!hasTiming && !isWebVtt) throw new Error(uiMessage("m322"));
     if (isWebVtt && !hasTiming) {
       const body = content.replace(/^WEBVTT[^\n]*(?:\n|$)/i, "").trim();
       if (body && !/^(?:NOTE|STYLE|REGION)\b/i.test(body)) {
-        throw new Error("Файл повреждён: не найдены корректные субтитры с таймкодами.");
+        throw new Error(uiMessage("m322"));
       }
     }
-    throw new Error("В файле не найдено ни одной непустой реплики.");
+    throw new Error(uiMessage("m324"));
   }
   return { format: extension, cues, sourceCues };
 }
@@ -64,7 +65,7 @@ export function validateSubtitleDuration(phrases, durationSeconds) {
   if (!Number.isFinite(duration) || duration <= 0) return { checked: false, maxEnd: null };
   const maxEnd = phrases.reduce((max, phrase) => Math.max(max, Number(phrase.end) || 0), 0);
   if (maxEnd > duration + allowedOverrunSeconds) {
-    throw new Error("Таймкоды файла выходят за длительность текущего видео.");
+    throw new Error(uiMessage("m325"));
   }
   return { checked: true, maxEnd };
 }

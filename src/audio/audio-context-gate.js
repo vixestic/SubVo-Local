@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Additional terms: see LICENSES/SUBVO-ADDITIONAL-TERMS.md in the project root.
  */
+import { message as uiMessage, messageKey } from "../shared/ui-message.js";
 export class AudioContextGate {
   constructor(context) {
     this.context = context;
@@ -13,7 +14,7 @@ export class AudioContextGate {
   setPaused(paused) {
     this.transition = this.transition.catch(() => {}).then(async () => {
       if (this.context.state === "closed") {
-        throw new Error("Аудиоконтекст уже закрыт браузером.");
+        throw new Error(uiMessage("m332"));
       }
       if (paused && this.context.state !== "suspended") {
         await this.context.suspend();

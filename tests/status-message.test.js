@@ -1,3 +1,4 @@
+import { message as uiMessage, t } from "../src/shared/i18n.js";
 /*!
  * SPDX-FileCopyrightText: 2026 Vixestic
  * SPDX-License-Identifier: GPL-3.0-only
@@ -52,13 +53,41 @@ test("a chosen file remains ready with YouTube CC off; missing YouTube data asks
   assert.equal(waiting.text, "Выберите дорожку YouTube и дождитесь загрузки её данных.");
 });
 
+test("consent-required status remains actionable and the YouTube reload hint is narrowly gated", () => {
+  const consent = chooseStatusMessage({ page: { consentRequired: true } });
+  assert.equal(consent.text, "Для работы SubVo нужно подтвердить описанную обработку данных.");
+  assert.equal(chooseStatusMessage({ page: { consentRequired: true }, notification: {
+    id: "notification-1", kind: "warning", text: "Для работы SubVo нужно подтвердить описанную обработку данных."
+  } }).id, "notification-1");
+
+  const eligible = {
+    ...ready, source: "youtube", trackFound: false, trackPending: false,
+    bridgeReady: true, subtitlesVisible: true, reloadYouTubeRequired: true
+  };
+  const reload = chooseStatusMessage({ page: eligible });
+  assert.equal(reload.action, "reload-youtube");
+  assert.match(reload.text, /выполните$/);
+  for (const blocked of [
+    { ...eligible, source: "file" },
+    { ...eligible, trackFound: true },
+    { ...eligible, trackPending: true },
+    { ...eligible, subtitlesVisible: false },
+    { ...eligible, subtitlesVisible: null },
+    { ...eligible, bridgeReady: false },
+    { ...eligible, reloadYouTubeRequired: false },
+    { ...eligible, error: "Ошибка загрузки дорожки" }
+  ]) {
+    assert.notEqual(chooseStatusMessage({ page: blocked }).action, "reload-youtube");
+  }
+});
+
 test("reload is requested only for an active YouTube page whose content script is outdated or missing", () => {
   const outdated = chooseStatusMessage({ page: { integrationStatus: "outdated", error: "details" } });
   assert.equal(outdated.id.startsWith("reload-required"), true);
   assert.match(outdated.text, /Перезагрузите вкладку/);
 
   const nonYoutube = chooseStatusMessage({
-    page: { integrationStatus: "unavailable", error: "Эта вкладка не является youtube.com. Откройте страницу видео YouTube." }
+    page: { integrationStatus: "unavailable", error: uiMessage("m157") }
   });
   assert.equal(nonYoutube.id.startsWith("open-youtube"), true);
   assert.doesNotMatch(nonYoutube.text, /Перезагрузите/);
@@ -67,7 +96,8 @@ test("reload is requested only for an active YouTube page whose content script i
 test("long error text stays compact and is available for expansion", () => {
   const details = "Причина ошибки. " + "Подробное объяснение. ".repeat(12);
   const message = chooseStatusMessage({ page: { ...ready, error: details }, model, selectedVoiceId: "voice-1" });
-  assert.equal(message.text, details.trim());
+  assert.equal(message.text, t("error.unexpected"));
+  assert.equal(message.details, details);
 });
 
 test("notifications replace styles, expire once and restore the current base status", () => {

@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
 const [html, css, script, build] = await Promise.all([
-  readFile(new URL("../popup/popup.html", import.meta.url), "utf8"),
+  readFile(new URL("../popup/popup.html", import.meta.url), "utf8").then(html => html.replace(/<span data-i18n="[^"]+">([^<]*)<\/span>/g, "$1").replace(/ data-i18n(?:-[a-z-]+)?="[^"]+"/g, "")),
   readFile(new URL("../popup/popup.css", import.meta.url), "utf8"),
   readFile(new URL("../popup/popup.js", import.meta.url), "utf8"),
   readFile(new URL("../scripts/build.mjs", import.meta.url), "utf8")
@@ -31,6 +31,8 @@ test("main screen uses compact accessible model/source menus and retains all reg
   assert.match(css, /\.voice-model-state/);
   assert.doesNotMatch(html, /<progress\b|download-progress/);
   assert.doesNotMatch(html, /id="voice-id"|id="model-action"/);
+  assert.match(script, /action === "MODEL_DOWNLOAD" && !dataConsentGranted[\s\S]*?openDataConsent\(\)/);
+  assert.match(html, /модель начинает скачиваться только после согласия[\s\S]*незавершённые загрузки отменяются/);
 });
 
 test("home controls follow the reference order and fit a compact fixed panel", () => {
@@ -74,7 +76,7 @@ test("subtitle export dialog keeps source selection, format, timestamps, raw cue
   assert.match(script, /ui\.exportCancel\.addEventListener\("click", cancelExportDialog\)/);
   assert.match(script, /ui\.exportDialog\.addEventListener\("cancel"/);
   assert.match(script, /attemptId !== exportAttemptId \|\| !ui\.exportDialog\.open/);
-  assert.match(script, /chrome\.storage\.local\.get\(\["settings", "subtitleExportFormat"\]\)/);
+  assert.match(script, /chrome\.storage\.local\.get\(\["settings", "subtitleExportFormat", SUBTITLE_DATA_CONSENT_KEY\]\)/);
   assert.match(script, /chrome\.storage\.local\.set\(\{ subtitleExportFormat: ui\.exportFormat\.value \}\)/);
   assert.match(css, /\.export-dialog::backdrop/);
   assert.match(css, /\.export-dialog \{[^}]*width: min\(264px, calc\(100vw - 24px\)\)/);

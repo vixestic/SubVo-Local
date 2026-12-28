@@ -2,7 +2,7 @@
   "name": "subvo-local",
   "version": "1.0.0",
   "private": true,
-  "description": "Локальная озвучка субтитров YouTube голосом Piper",
+  "description": "Local Piper TTS for selected YouTube subtitles and SRT/VTT files in Russian, Ukrainian, and English.",
   "type": "module",
   "scripts": {
     "build": "node scripts/build.mjs",

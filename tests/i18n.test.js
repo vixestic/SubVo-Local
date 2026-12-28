@@ -24,13 +24,71 @@ test("locale catalogs have identical nonempty keys and parameters", () => {
   }
 });
 test("initial language is saved separately and a valid saved choice is never overwritten", async () => {
-  for (const [browser, expected] of [["ru-RU","ru"],["uk-UA","uk"],["en-US","en"],["de-DE","ru"]]) assert.equal(initialLocale(browser), expected);
+  for (const [browser, expected] of [["ru","ru"],["ru-RU","ru"],["uk","uk"],["uk-UA","uk"],["en","en"],["en-US","en"],["en-GB","en"],["de-DE","en"],["","en"],[undefined,"en"]]) assert.equal(initialLocale(browser), expected);
   const data = { settings: { voiceId: "existing" }, subtitleDataConsent: { version: 1, acceptedAt: 1 } };
   const original = structuredClone(data);
   const storage = { get: async key => ({ [key]: data[key] }), set: async value => Object.assign(data, value) };
   assert.equal(await loadUiLanguage(storage, "uk-UA"), "uk");
   assert.equal(await loadUiLanguage(storage, "en-US"), "uk");
   assert.deepEqual(data, { ...original, uiLanguage: "uk" });
+  setLocale("ru");
+});
+test("unsupported first-run locale is saved as English while an existing valid locale stays untouched", async () => {
+  const values = {};
+  const writes = [];
+  const storage = { get: async key => ({ [key]: values[key] }), set: async value => { writes.push(value); Object.assign(values, value); } };
+  assert.equal(await loadUiLanguage(storage, "de-DE"), "en");
+  assert.deepEqual(writes, [{ uiLanguage: "en" }]);
+  values.uiLanguage = "uk";
+  assert.equal(await loadUiLanguage(storage, "ru-RU"), "uk");
+  assert.deepEqual(writes, [{ uiLanguage: "en" }]);
+  setLocale("ru");
+});
+test("popup applies browser locale before waiting for storage and then honors the saved locale", async () => {
+  const nodes = new Map();
+  const node = () => ({ dataset: {}, hidden: true, children: [], listeners: {}, attrs: {}, value: "",
+    append(value) { this.children.push(value); }, focus() {}, addEventListener(type, listener) { this.listeners[type] = listener; },
+    setAttribute(key, value) { this.attrs[key] = value; }, contains(target) { return this.children.includes(target); } });
+  const document = { getElementById(id) { if (!nodes.has(id)) nodes.set(id, node()); return nodes.get(id); }, createElement: node, addEventListener() {} };
+  let resolveRead;
+  const pendingRead = new Promise(resolve => { resolveRead = resolve; });
+  const chrome = { i18n: { getUILanguage: () => "de-DE" }, storage: {
+    local: { get: () => pendingRead, set: async () => {} }, onChanged: { addListener() {} }
+  } };
+  const rendered = [];
+  const ready = installLanguageSwitcher({ document, chrome, navigator: { language: "ru-RU" }, onChange: () => rendered.push(getLocale()), onError: assert.fail });
+  assert.deepEqual(rendered, ["en"]);
+  assert.equal(nodes.get("ui-language-toggle").textContent, "EN");
+  resolveRead({ uiLanguage: "uk" });
+  await ready;
+  assert.equal(getLocale(), "uk");
+  assert.deepEqual(rendered, ["en", "uk"]);
+  setLocale("ru");
+});
+test("storage read and write errors keep the browser locale and report an existing localized error", async () => {
+  const createDocument = () => {
+    const nodes = new Map();
+    const node = () => ({ dataset: {}, hidden: true, children: [], listeners: {}, attrs: {}, value: "",
+      append(value) { this.children.push(value); }, focus() {}, addEventListener(type, listener) { this.listeners[type] = listener; },
+      setAttribute(key, value) { this.attrs[key] = value; }, contains(target) { return this.children.includes(target); } });
+    return { getElementById(id) { if (!nodes.has(id)) nodes.set(id, node()); return nodes.get(id); }, createElement: node, addEventListener() {} };
+  };
+  for (const scenario of [
+    { locale: "uk-UA", get: async () => { throw new Error("storage unavailable"); }, expected: "uk", writes: 0 },
+    { locale: "en-GB", get: async () => ({}), set: async () => { throw new Error("storage unavailable"); }, expected: "en", writes: 1 }
+  ]) {
+    let writes = 0;
+    const errors = [];
+    const chrome = { i18n: { getUILanguage: () => { throw new Error("i18n unavailable"); } }, storage: {
+      local: { get: scenario.get, set: async value => { writes++; return scenario.set?.(value); } }, onChanged: { addListener() {} }
+    } };
+    const ready = installLanguageSwitcher({ document: createDocument(), chrome, navigator: { language: scenario.locale }, onChange() {}, onError: text => errors.push(text) });
+    await ready;
+    assert.equal(getLocale(), scenario.expected);
+    assert.equal(writes, scenario.writes);
+    assert.deepEqual(errors, [message("language.saveError")]);
+    assert.equal(displayMessage(errors[0]), catalogs[scenario.expected]["language.saveError"]);
+  }
   setLocale("ru");
 });
 test("translation has safe fallback, interpolation and locale-independent wire messages", () => {
@@ -90,6 +148,25 @@ test("all static localization keys exist and every local privacy document has a 
     const bytes = await readFile(privacyDocument(lang));
     assert.deepEqual([...bytes.subarray(0, 3)], [239, 187, 191]);
   }
+});
+
+test("manifest description has all three bounded translations and the build copies each locale", async () => {
+  const manifest = JSON.parse(await readFile("manifest.json", "utf8"));
+  const build = await readFile("scripts/build.mjs", "utf8");
+  assert.equal(manifest.name, "SubVo Local");
+  assert.equal(manifest.default_locale, "en");
+  assert.equal(manifest.description, "__MSG_extDescription__");
+  for (const [locale, expected] of Object.entries({
+    en: "Reads selected YouTube subtitles and SRT/VTT files aloud locally with Russian, Ukrainian, and English Piper voices.",
+    uk: "Локально озвучує вибрані субтитри YouTube та файли SRT/VTT голосами Piper російською, українською й англійською.",
+    ru: "Локально озвучивает выбранные субтитры YouTube и файлы SRT/VTT голосами Piper на русском, украинском и английском."
+  })) {
+    const messages = JSON.parse(await readFile(`_locales/${locale}/messages.json`, "utf8"));
+    assert.equal(messages.extDescription.message, expected);
+    assert.ok(expected.length <= 132, `${locale} description exceeds Chrome's manifest limit`);
+  }
+  assert.match(build, /for \(const locale of \["en", "uk", "ru"\]\)/);
+  assert.ok(build.includes('await copy(`_locales/${locale}/messages.json`, resolve(out, "_locales", locale, "messages.json"))'));
 });
 
 test("language selection before consent changes only uiLanguage and supports menu keyboard focus", async () => {

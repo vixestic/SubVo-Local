@@ -3,8 +3,8 @@
  * SPDX-License-Identifier: GPL-3.0-only
  * Additional terms: see LICENSES/SUBVO-ADDITIONAL-TERMS.md in the project root.
  */
-import { getLocale, setLocale, loadUiLanguage, UI_LANGUAGES, UI_LANGUAGE_KEY, validLocale, t, message } from "../shared/i18n.js";
-export function installLanguageSwitcher({ document, chrome, onChange, onError }) {
+import { getLocale, setLocale, initialLocale, loadUiLanguage, UI_LANGUAGES, UI_LANGUAGE_KEY, validLocale, t, message } from "../shared/i18n.js";
+export function installLanguageSwitcher({ document, chrome, navigator = globalThis.navigator, onChange, onError }) {
   const button = document.getElementById("ui-language-toggle");
   const menu = document.getElementById("ui-language-menu");
   const consent = document.getElementById("consent-language");
@@ -73,7 +73,15 @@ export function installLanguageSwitcher({ document, chrome, onChange, onError })
       setLocale(language); render();
     }
   });
-  return loadUiLanguage(chrome.storage.local, chrome.i18n?.getUILanguage?.() ?? globalThis.navigator?.language)
-    .then(render).catch(() => { setLocale("ru"); render(); onError(message("language.saveError")); })
+  let browserLanguage = "";
+  try {
+    const uiLanguage = chrome.i18n?.getUILanguage?.();
+    if (typeof uiLanguage === "string" && uiLanguage.trim()) browserLanguage = uiLanguage;
+  } catch {}
+  if (!browserLanguage && typeof navigator?.language === "string") browserLanguage = navigator.language;
+  setLocale(initialLocale(browserLanguage));
+  render();
+  return loadUiLanguage(chrome.storage.local, browserLanguage)
+    .then(render).catch(() => { render(); onError(message("language.saveError")); return getLocale(); })
     .finally(() => { button.disabled = false; consent.disabled = false; });
 }

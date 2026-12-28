@@ -2,7 +2,8 @@
 
 Условия Vixestic распространяются на собственный код согласно
 [SUBVO-LICENSING.md](SUBVO-LICENSING.md). Они не заменяют лицензии ниже.
-Результаты сравнения файлов приведены в [PROVENANCE-AUDIT.md](PROVENANCE-AUDIT.md).
+Историческое сравнение прежнего npm-runtime приведено в [PROVENANCE-AUDIT.md](PROVENANCE-AUDIT.md).
+Текущая сборка Piper описана в [PIPER-SOURCE.md](PIPER-SOURCE.md).
 
 ## ONNX Runtime Web 1.18.0
 
@@ -20,7 +21,9 @@ Upstream-уведомления включают материалы для ра�
 
 Собственная сборка из закреплённых исходников. См.
 [PIPER-SOURCE.md](PIPER-SOURCE.md) и
-[соответствующие исходники](SUBVO-PIPER-CORRESPONDING-SOURCE.zip).
+[соответствующие исходники в репозитории](https://github.com/vixestic/SubVo-Local/blob/main/third_party/piper/source.zip).
+В пакете расширения этот же архив находится рядом с уведомлениями под именем
+`LICENSES/SUBVO-PIPER-CORRESPONDING-SOURCE.zip`.
 Лицензии и уведомления находятся в PIPER-SOURCE-*.
 
 ## Русские модели

@@ -47,6 +47,9 @@ for (const [entry, relative, format] of entries) {
 }
 
 await copy("manifest.json", resolve(out, "manifest.json"));
+for (const locale of ["en", "uk", "ru"]) {
+  await copy(`_locales/${locale}/messages.json`, resolve(out, "_locales", locale, "messages.json"));
+}
 await copy("popup/popup.html", resolve(out, "popup/popup.html"));
 await copy("popup/popup.css", resolve(out, "popup/popup.css"));
 await copy("src/offscreen/offscreen.html", resolve(out, "offscreen.html"));
@@ -89,11 +92,10 @@ await copy("third_party/piper/source.zip",
   resolve(out, "LICENSES/SUBVO-PIPER-CORRESPONDING-SOURCE.zip"));
 await copy("MODEL_PROVENANCE.md", resolve(out, "MODEL_PROVENANCE.md"));
 await copy("README.md", resolve(out, "README.md"));
+await copy("README.uk.md", resolve(out, "README.uk.md"));
 await copy("PRIVACY.md", resolve(out, "PRIVACY.md"));
 await copy("PRIVACY.uk.md", resolve(out, "PRIVACY.uk.md"));
 await copy("PRIVACY.en.md", resolve(out, "PRIVACY.en.md"));
-await copy("STORE_LISTING_DRAFT.md", resolve(out, "STORE_LISTING_DRAFT.md"));
-await copy("QA_CHECKLIST.md", resolve(out, "QA_CHECKLIST.md"));
 await copy("LICENSE", resolve(out, "LICENSE"));
 
 const lock = JSON.parse(await readFile(resolve(root, "package-lock.json"), "utf8"));

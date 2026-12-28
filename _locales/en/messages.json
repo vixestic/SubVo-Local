@@ -1,0 +1,6 @@
+{
+  "extDescription": {
+    "message": "Reads selected YouTube subtitles and SRT/VTT files aloud locally with Russian, Ukrainian, and English Piper voices.",
+    "description": "Extension description shown in the browser's extension manager."
+  }
+}

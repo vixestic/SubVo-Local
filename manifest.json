@@ -1,8 +1,9 @@
 {
   "manifest_version": 3,
+  "default_locale": "en",
   "name": "SubVo Local",
   "short_name": "SubVo Local",
-  "description": "Локально озвучивает субтитры YouTube и файлы SRT/VTT голосами Piper на русском и украинском.",
+  "description": "__MSG_extDescription__",
   "version": "1.0.0",
   "minimum_chrome_version": "111",
   "permissions": [

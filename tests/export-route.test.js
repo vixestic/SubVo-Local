@@ -18,7 +18,7 @@ import { serializeSubtitles } from "../src/export/subtitles.js";
 
 // Run the actual popup listeners with a minimal DOM. Capture the download
 // after serialization, without writing a file or opening a browser.
-async function openPopup(sendMessage, { sessionStorageAvailable = false, consentRecord = { version: 1, acceptedAt: 1 } } = {}) {
+async function openPopup(sendMessage, { sessionStorageAvailable = false, consentRecord = { version: 1, acceptedAt: 1 }, browserLanguage = "ru-RU" } = {}) {
   const { outputFiles } = await build({ entryPoints: ["popup/popup.js"], bundle: true, write: false, format: "iife" });
   const elements = new Map();
   const downloads = [];
@@ -47,7 +47,7 @@ async function openPopup(sendMessage, { sessionStorageAvailable = false, consent
       createElement: element, createElementNS: element },
     window: element(), matchMedia: element, ResizeObserver: Observer, MutationObserver: Observer,
     requestAnimationFrame() {}, setTimeout() {}, clearTimeout() {}, Blob, URL: { createObjectURL: blob => blob },
-    chrome: { runtime: {
+    chrome: { i18n: { getUILanguage: () => browserLanguage }, runtime: {
       sendMessage,
       getManifest: () => ({ version: "1.0.0" }),
       getURL: path => `chrome-extension://test/${path}`

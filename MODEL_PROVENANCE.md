@@ -27,9 +27,7 @@ Piper указывает, что сам проект не выдаёт лице�
 
 Полный текст Apache License 2.0 включён в пакет. В метаданных указан Apache-2.0; в закреплённой ревизии отдельные файлы `LICENSE` и `NOTICE` отсутствуют. Атрибуция и источники также перечислены в `LICENSES/THIRD_PARTY_NOTICES.md`.
 
-Результаты повторной проверки весов и конфигураций, включая отличие одного
-перевода строки в April420 и ограничения сведений об обучающих данных,
-приведены в [PROVENANCE-AUDIT.md](LICENSES/PROVENANCE-AUDIT.md).
+Исторические результаты проверки четырёх русских весов, включая отличие LF в April420, сохранены в [PROVENANCE-AUDIT.md](LICENSES/PROVENANCE-AUDIT.md). Этот старый аудит npm-runtime не описывает нынешний Piper. Текущие сведения всех десяти голосов — в [VOICE-LICENSE-AUDIT.md](LICENSES/VOICE-LICENSE-AUDIT.md).
 
 При загрузке расширение показывает прогресс, пишет модель во временный `.part` файл в OPFS, проверяет точный размер и SHA-256 и только затем переименовывает модель в постоянный файл. Повреждённая или неполная загрузка удаляется. Файлы модели сохраняются в локальном хранилище origin расширения до удаления данных расширения/браузера.
 
@@ -37,17 +35,17 @@ Piper указывает, что сам проект не выдаёт лице�
 
 | Компонент | Версия | Роль | Размер в пакете |
 | --- | --- | --- | ---: |
-| собственный Piper WASM (см. LICENSES/PIPER-SOURCE.md) | 1.0.0 (версия сборки SubVo) | eSpeak фонемизация RU и EN; языковые данные включают `en` и `en-us`. Для Joe/Mike JS-адаптер применяет `vowel_clusters` Piper 1.5 перед ONNX inference. Украинская модель использует собственный текстовый ввод. | 18 833 182 байта |
+| собственный Piper WASM (см. LICENSES/PIPER-SOURCE.md) | 1.0.0 (версия сборки SubVo) | eSpeak фонемизация RU и EN; языковые данные включают `en` и `en-us`. Для Joe/Mike JS-адаптер применяет `vowel_clusters` Piper 1.5 перед ONNX inference. Украинская модель использует собственный текстовый ввод. | 18 604 319 байт |
 | `onnxruntime-web` | 1.18.0 | Локальный ONNX inference с WASM SIMD | 11 135 757 байт |
 | `esbuild` | 0.25.12 | Только сборка, в ZIP не попадает | 0 байт |
 
-Установленные npm-архивы, измеренные при подготовке: Piper WASM — 9 204 429 байт архив / 18 835 839 байт распаковано; ONNX Runtime Web — 36 155 916 байт архив / 151 377 357 байт распаковано. Расширение копирует только перечисленные runtime-файлы, без неиспользуемых backend-ов.
+Piper берётся из `vendor/piper/`, а не из npm. Его JS, WASM и DATA занимают в исходном дереве 18 604 312 байт; сборка меняет только объявление JS-фабрики (ещё 7 байт). ONNX Runtime Web 1.18.0 берётся из закреплённой npm-зависимости; в пакет входят только `ort.min.js` и `ort-wasm-simd.wasm`.
 
 `npm run build` печатает суммарный распакованный размер каталога расширения; `npm run package` печатает размер ZIP. Их вывод относится именно к текущей сборке, поэтому здесь не зафиксированы числа от устаревшей версии.
 
-Фактические размеры и SHA-256 пяти включённых runtime-файлов записываются сборкой в `dist/extension/vendor/runtime-manifest.json`; в ZIP этот файл находится по пути `vendor/runtime-manifest.json`. npm integrity: Piper `sha512-4Hgh7wJ1PuGEVgVi1CpducESnyXwjFRJN4zXjYRpxgquM+Zh6Eqq8ZaiGpCKm4yXvT1Y2SPQXbv0dEckFD9NaQ==`; ONNX Runtime `sha512-o1UKj4ABIj1gmG7ae0RKJ3/GT+3yoF0RRpfDfeoe0huzRW4FDRLfbkDETmdFAvnJEXuYDE0YT+hhkia0352StQ==`.
+Фактические размеры и SHA-256 пяти включённых runtime-файлов записываются сборкой в `dist/extension/vendor/runtime-manifest.json`; в ZIP этот файл находится по пути `vendor/runtime-manifest.json`. npm integrity ONNX Runtime `sha512-o1UKj4ABIj1gmG7ae0RKJ3/GT+3yoF0RRpfDfeoe0huzRW4FDRLfbkDETmdFAvnJEXuYDE0YT+hhkia0352StQ==`.
 
-В источнике `piper-wasm` команды сборки указана версия Emscripten 3.1.47. Источник описывает `piper-phonemize` JSONL stdin-интерфейс. Распространяемые runtime-файлы проверяются по SHA-256 в локальном build manifest; точный upstream commit, использованный автором бинарного npm-пакета для eSpeak-NG, в метаданных пакета не закреплён.
+Текущий runtime собран Emscripten 3.1.47 из eSpeak-NG `0f65aa301e0d6bae5e172cc74197d32a6182200f` и Piper Phonemize `bfc2e7549957829b0227c66a305d11cc88167bda`. C-адаптер использует `subvo_phonemize`, а не прежний npm JSONL-интерфейс. Рецепт, патчи, toolchain.DEPS и исходные архивы сохранены в `tools/piper-wasm/` и `third_party/piper/source.zip`. Текущие файлы совпали с `third_party/piper/validation.json`; повторная компиляция и побитовая воспроизводимость в аудите выпуска не проверялись.
 
 ## Доставка и приватность
 
@@ -58,7 +56,7 @@ Piper указывает, что сам проект не выдаёт лице�
 
 [Карточка Piper](https://huggingface.co/rhasspy/piper-voices/blob/f91ed70ea42ea6cd64ed84e69e1d005dade0b9d7/uk/uk_UA/ukrainian_tts/medium/MODEL_CARD) указывает CC0 для набора данных [Nabu Casa Voice Datasets](https://github.com/OHF-Voice/voice-datasets). Проект Piper также относит эту модель к CC0 в [перечне коммерческого использования](https://github.com/OHF-Voice/piper1-gpl/blob/main/docs/COMMERCIAL_USE.md). Отдельный автор весов в карточке не указан.
 
-Исходный ONNX содержит три голоса: Lada (ID 0), Mykyta (ID 1), Tetiana (ID 2). SubVo скачивает отдельную локальную копию для каждого выбранного голоса. Уже скачанный общий файл используется для Lada. Модель использует символьный ввод, 22 050 Гц. Ревизия `f91ed70ea42ea6cd64ed84e69e1d005dade0b9d7`.
+Исходный ONNX содержит три голоса: Lada (ID 0), Mykyta (ID 1), Tetiana (ID 2). SubVo скачивает отдельную локальную копию для каждого выбранного голоса. Локальное имя Lada сохранено для совместимости; Mykyta и Tetiana имеют другие имена. Установка любого из трёх не устанавливает остальные. Модель использует символьный ввод, 22 050 Гц. Ревизия `f91ed70ea42ea6cd64ed84e69e1d005dade0b9d7`.
 
 - [ONNX](https://huggingface.co/rhasspy/piper-voices/resolve/f91ed70ea42ea6cd64ed84e69e1d005dade0b9d7/uk/uk_UA/ukrainian_tts/medium/uk_UA-ukrainian_tts-medium.onnx) — 76 735 663 байта, SHA-256 `7920419ac5f6fd8b6450520f24b52ed5a319cb53dd018fbcd71c9e079cbac84f`.
 - [JSON](https://huggingface.co/rhasspy/piper-voices/resolve/f91ed70ea42ea6cd64ed84e69e1d005dade0b9d7/uk/uk_UA/ukrainian_tts/medium/uk_UA-ukrainian_tts-medium.onnx.json) — 2 002 байта, SHA-256 `4e96e72917ca9b94edc77d6ccfee03a73f450ba2fc1ca93c2e562bc014e5aa55`.

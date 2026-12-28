@@ -14,7 +14,7 @@ export const UI_LANGUAGES = Object.freeze({ ru: "Русский", uk: "Укра�
 let locale = "ru";
 export function validLocale(value) { return typeof value === "string" && Object.hasOwn(catalogs, value) ? value : null; }
 export function initialLocale(browserLanguage) {
-  return validLocale(String(browserLanguage ?? "").toLowerCase().split(/[-_]/)[0]) ?? "ru";
+  return validLocale(String(browserLanguage ?? "").trim().toLowerCase().split(/[-_]/)[0]) ?? "en";
 }
 export function getLocale() { return locale; }
 export function setLocale(value) { locale = validLocale(value) ?? "ru"; return locale; }
@@ -44,10 +44,12 @@ export function privacyDocument(language = locale) {
   return selected === "ru" ? "PRIVACY.md" : `PRIVACY.${selected}.md`;
 }
 export async function loadUiLanguage(storage, browserLanguage) {
+  const fallback = initialLocale(browserLanguage);
+  setLocale(fallback);
   const saved = (await storage.get(UI_LANGUAGE_KEY))?.[UI_LANGUAGE_KEY];
-  const language = validLocale(saved) ?? initialLocale(browserLanguage);
-  if (!validLocale(saved)) await storage.set({ [UI_LANGUAGE_KEY]: language });
-  return setLocale(language);
+  if (validLocale(saved)) return setLocale(saved);
+  await storage.set({ [UI_LANGUAGE_KEY]: fallback });
+  return fallback;
 }
 export function localizeDom(root) {
   for (const node of root.querySelectorAll("[data-i18n]")) node.textContent = t(node.dataset.i18n);
